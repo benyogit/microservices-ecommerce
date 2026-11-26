@@ -1,7 +1,9 @@
 # Catalogue Service
 
 Manages the product catalogue, including products and categories. Persists
-to MongoDB and publishes domain events to Kafka on create/delete.
+to MongoDB and publishes domain events to Kafka on create/delete, via a
+transactional outbox (see "Transactional outbox" below) rather than a
+direct publish call.
 
 ## Structure
 
@@ -16,7 +18,11 @@ to MongoDB and publishes domain events to Kafka on create/delete.
   than splitting by technical layer — a domain-first layout that scales
   better as more resources are added, and keeps everything needed to
   understand or extract one resource in one place
-- `infra/db/mongo.ts` — injectable `MongoConnection`
+- `infra/db/mongo.ts` — injectable `MongoConnection`, including
+  `withTransaction` for the multi-document transactions the outbox needs
+- `infra/outbox/` — `OutboxRepository`/`MongoOutboxRepository` (the
+  `outbox_events` collection) and `OutboxRelay` (the poller that actually
+  publishes); see "Transactional outbox" below
 - `EventPublisher` / `KafkaEventPublisher` / `RabbitMQEventPublisher` now
   live in `../packages/event-bus`, not here — they were
   byte-for-byte identical (or near enough) between this service and
@@ -59,10 +65,12 @@ to MongoDB and publishes domain events to Kafka on create/delete.
 
 ## Dependency injection
 
-Repositories, the event publisher, and media storage are bound behind
-interfaces (`ProductRepository`, `CategoryRepository`, `EventPublisher`,
-`MediaStorage`) in `utils/di/container.ts`, and constructor-injected into
-services and controllers via Inversify (`@injectable()` / `@inject()`). To
+Repositories, the outbox, the event publisher, and media storage are
+bound behind interfaces (`ProductRepository`, `CategoryRepository`,
+`OutboxRepository`, `EventPublisher`, `MediaStorage`) in
+`utils/di/container.ts`, and constructor-injected into services,
+repositories, and controllers via Inversify (`@injectable()` /
+`@inject()`). To
 add caching or swap S3 for Azure Blob, implement the relevant interface
 and change its binding in `container.ts` — no changes needed in the
 services or controllers. `EventPublisher` already has two real
@@ -144,6 +152,8 @@ and the zod schemas when the API changes.
 | `AWS_REGION`       | `us-east-1`               |
 | `STORAGE_UPLOAD_URL_TTL_SECONDS` | `900`       |
 | `STORAGE_PUBLIC_BASE_URL` | unset — falls back to the bucket's S3 URL |
+| `OUTBOX_POLL_INTERVAL_MS` | `2000`                |
+| `OUTBOX_BATCH_SIZE`       | `20`                  |
 
 `KAFKA_*` vars are only read when `EVENT_BUS=kafka`; `RABBITMQ_*` only
 when `EVENT_BUS=rabbitmq`. `PRODUCT_TOPIC`/`CATEGORY_TOPIC` are used
@@ -163,10 +173,52 @@ are hardcoded here.
 - `CATEGORY_TOPIC` (default `catalogue.category`): `category.created`, `category.deleted`
 
 Every event is validated against a zod schema (`product.events.ts`,
-`category.events.ts`) immediately before publish — a bug that would
-silently put a malformed event on the wire throws instead, the same way
-`validateBody` catches a malformed HTTP request before it reaches a
-service.
+`category.events.ts`) immediately before it's handed to the repository to
+enqueue — a bug that would silently put a malformed event on the wire
+throws instead, the same way `validateBody` catches a malformed HTTP
+request before it reaches a service.
+
+## Transactional outbox
+
+`ProductService`/`CategoryService` never call `EventPublisher` directly.
+A naive "write to Mongo, then publish" sequence has a gap: a crash (or a
+broker that's briefly down) between the two either loses the event
+entirely, or — if the write failed but publish still ran — puts an event
+on the wire for a change that never happened. Neither write nor publish
+alone is atomic with the other.
+
+Instead, `MongoProductRepository`/`MongoCategoryRepository` write the
+domain document **and** a row describing the event into MongoDB inside a
+single multi-document transaction (`MongoConnection.withTransaction`, used
+by `insert`/`delete`/`addImage`) — the event row lives in a separate
+`outbox_events` collection (`infra/outbox/outbox-repository.ts`). Either
+both commit or neither does; it's never possible to have the domain change
+without a durable promise to publish its event, or vice versa.
+
+A single `OutboxRelay` (`infra/outbox/outbox-relay.ts`, started once in
+`server.ts`) polls `outbox_events` for unpublished rows
+(`OUTBOX_POLL_INTERVAL_MS`, batch size `OUTBOX_BATCH_SIZE`) and is the only
+remaining caller of `EventPublisher` in this service. This gets
+**at-least-once** delivery, not exactly-once: if the process dies after
+`publish()` but before marking the row published, the next poll
+republishes it — any consumer of these events needs to be idempotent
+regardless, which is already true of any realistic Kafka/RabbitMQ
+consumer. What the outbox actually buys is that an event can never be
+silently dropped.
+
+The relay runs in-process (in the same container as the HTTP server),
+not as a separate deployment — a deliberate, documented simplification
+for this service's current scale rather than a missing feature. Splitting
+it into its own worker would only matter once relay throughput needs to
+scale independently of HTTP traffic.
+
+**Requires Mongo to run as a replica set** (even a single-node one) —
+multi-document transactions don't work against a standalone `mongod`.
+`services/docker-compose.yml` and `k8s/10-mongo.yaml` run Mongo with
+`--replSet rs0` and auto-initiate it via a healthcheck/readiness probe
+(`rs.initiate()`, idempotent — a no-op once already initiated), so nothing
+needs to be run by hand after `docker compose up` or applying the k8s
+manifests.
 
 ## AsyncAPI
 

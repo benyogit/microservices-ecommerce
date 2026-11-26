@@ -1,7 +1,6 @@
 import { injectable, inject } from 'inversify';
 import { randomUUID } from 'crypto';
 import { TYPES } from '../../utils/di/types';
-import { EventPublisher } from '@microservices-ecommerce/event-bus';
 import { MediaStorage } from '../../infra/storage/media-storage';
 import { Product, ProductImage, ProductResponse } from './product';
 import { ProductFilter, ProductRepository } from './product.repository';
@@ -27,7 +26,6 @@ export interface AddProductImageResult {
 export class ProductService {
   constructor(
     @inject(TYPES.ProductRepository) private readonly repository: ProductRepository,
-    @inject(TYPES.EventPublisher) private readonly eventPublisher: EventPublisher,
     @inject(TYPES.MediaStorage) private readonly mediaStorage: MediaStorage,
   ) {}
 
@@ -53,11 +51,13 @@ export class ProductService {
     const key = `products/${id}/images/${randomUUID()}`;
     const product: Product = { id, images: [key], ...input };
 
-    await this.repository.insert(product);
-    await this.eventPublisher.publish(
-      PRODUCT_TOPIC,
-      productCreatedEventSchema.parse({ type: 'product.created', product }),
-    );
+    // The insert and the outbox row land in one Mongo transaction, so the
+    // event below is guaranteed to reach the broker eventually — see
+    // MongoProductRepository.insert / OutboxRelay.
+    await this.repository.insert(product, {
+      topic: PRODUCT_TOPIC,
+      payload: productCreatedEventSchema.parse({ type: 'product.created', product }),
+    });
     const { uploadUrl } = await this.mediaStorage.getUploadUrl(key);
 
     return { product: this.toResponse(product), imageUploadUrl: uploadUrl };
@@ -70,20 +70,18 @@ export class ProductService {
     const key = `products/${id}/images/${randomUUID()}`;
     const { uploadUrl } = await this.mediaStorage.getUploadUrl(key, contentType);
 
-    await this.repository.addImage(id, key);
-    await this.eventPublisher.publish(
-      PRODUCT_TOPIC,
-      productImageAddedEventSchema.parse({ type: 'product.image_added', productId: id, key }),
-    );
+    await this.repository.addImage(id, key, {
+      topic: PRODUCT_TOPIC,
+      payload: productImageAddedEventSchema.parse({ type: 'product.image_added', productId: id, key }),
+    });
 
     return { image: { key, url: this.mediaStorage.getPublicUrl(key) }, uploadUrl };
   }
 
   async removeProduct(id: string): Promise<void> {
-    await this.repository.delete(id);
-    await this.eventPublisher.publish(
-      PRODUCT_TOPIC,
-      productDeletedEventSchema.parse({ type: 'product.deleted', productId: id }),
-    );
+    await this.repository.delete(id, {
+      topic: PRODUCT_TOPIC,
+      payload: productDeletedEventSchema.parse({ type: 'product.deleted', productId: id }),
+    });
   }
 }

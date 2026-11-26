@@ -9,6 +9,8 @@ import {
 } from '@microservices-ecommerce/event-bus';
 import { MediaStorage } from '../../infra/storage/media-storage';
 import { S3MediaStorage } from '../../infra/storage/s3-media-storage';
+import { OutboxRepository, MongoOutboxRepository } from '../../infra/outbox/outbox-repository';
+import { OutboxRelay } from '../../infra/outbox/outbox-relay';
 import {
   ProductRepository,
   MongoProductRepository,
@@ -34,6 +36,11 @@ const eventPublisherImpl = EVENT_BUS === 'rabbitmq' ? RabbitMQEventPublisher : K
 container.bind<MongoConnection>(TYPES.MongoConnection).to(MongoConnection).inSingletonScope();
 container.bind<EventPublisher>(TYPES.EventPublisher).to(eventPublisherImpl).inSingletonScope();
 container.bind<MediaStorage>(TYPES.MediaStorage).to(S3MediaStorage).inSingletonScope();
+container
+  .bind<OutboxRepository>(TYPES.OutboxRepository)
+  .to(MongoOutboxRepository)
+  .inSingletonScope();
+container.bind<OutboxRelay>(TYPES.OutboxRelay).to(OutboxRelay).inSingletonScope();
 
 container
   .bind<ProductRepository>(TYPES.ProductRepository)

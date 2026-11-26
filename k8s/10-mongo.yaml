@@ -29,6 +29,7 @@ spec:
       containers:
         - name: mongo
           image: mongo:7
+          args: ['--replSet', 'rs0', '--bind_ip_all']
           ports:
             - containerPort: 27017
           resources:
@@ -41,6 +42,25 @@ spec:
           volumeMounts:
             - name: mongo-data
               mountPath: /data/db
+          # Multi-document transactions (catalogue-service's outbox — see
+          # services/catalogue-service/infra/outbox/) require Mongo to be a
+          # replica set, even a single-node one. This probe initiates rs0
+          # the first time it succeeds and is a harmless no-op (already
+          # initialized) on every call after — same mechanism as the
+          # healthcheck in services/docker-compose.yml, so catalogue-service
+          # never reaches Mongo before rs0 exists (the Service only routes
+          # to Ready pods).
+          readinessProbe:
+            exec:
+              command:
+                - mongosh
+                - --quiet
+                - --eval
+                - try { rs.status().ok } catch (e) { rs.initiate() }
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            timeoutSeconds: 5
+            failureThreshold: 10
       volumes:
         - name: mongo-data
           persistentVolumeClaim:

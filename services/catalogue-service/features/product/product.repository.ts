@@ -2,6 +2,8 @@ import { injectable, inject } from 'inversify';
 import { Collection, Filter } from 'mongodb';
 import { TYPES } from '../../utils/di/types';
 import { MongoConnection } from '../../infra/db/mongo';
+import { OutboxEventInput } from '../../infra/outbox/outbox-event';
+import { OutboxRepository } from '../../infra/outbox/outbox-repository';
 import { Product } from './product';
 
 const COLLECTION_NAME = 'products';
@@ -16,16 +18,23 @@ export interface ProductFilter {
 export interface ProductRepository {
   findById(id: string): Promise<Product | null>;
   findAll(filter?: ProductFilter): Promise<Product[]>;
-  insert(product: Product): Promise<void>;
-  delete(id: string): Promise<void>;
-  addImage(id: string, key: string): Promise<void>;
+  // Each write takes the OutboxEventInput describing the event it causes,
+  // and enqueues it in the SAME Mongo transaction as the write itself —
+  // that's the outbox pattern: the domain change and the promise to
+  // publish an event about it either both commit or neither does.
+  insert(product: Product, event: OutboxEventInput): Promise<void>;
+  delete(id: string, event: OutboxEventInput): Promise<void>;
+  addImage(id: string, key: string, event: OutboxEventInput): Promise<void>;
 }
 
 @injectable()
 export class MongoProductRepository implements ProductRepository {
   private indexesEnsured: Promise<void> | null = null;
 
-  constructor(@inject(TYPES.MongoConnection) private readonly mongo: MongoConnection) {}
+  constructor(
+    @inject(TYPES.MongoConnection) private readonly mongo: MongoConnection,
+    @inject(TYPES.OutboxRepository) private readonly outbox: OutboxRepository,
+  ) {}
 
   private async getCollection(): Promise<Collection<Product>> {
     const db = await this.mongo.connect();
@@ -69,18 +78,27 @@ export class MongoProductRepository implements ProductRepository {
     return collection.find(query).toArray();
   }
 
-  async insert(product: Product): Promise<void> {
+  async insert(product: Product, event: OutboxEventInput): Promise<void> {
     const collection = await this.getCollection();
-    await collection.insertOne(product);
+    await this.mongo.withTransaction(async (session) => {
+      await collection.insertOne(product, { session });
+      await this.outbox.enqueue(event, session);
+    });
   }
 
-  async delete(id: string): Promise<void> {
+  async delete(id: string, event: OutboxEventInput): Promise<void> {
     const collection = await this.getCollection();
-    await collection.deleteOne({ id });
+    await this.mongo.withTransaction(async (session) => {
+      await collection.deleteOne({ id }, { session });
+      await this.outbox.enqueue(event, session);
+    });
   }
 
-  async addImage(id: string, key: string): Promise<void> {
+  async addImage(id: string, key: string, event: OutboxEventInput): Promise<void> {
     const collection = await this.getCollection();
-    await collection.updateOne({ id }, { $push: { images: key } });
+    await this.mongo.withTransaction(async (session) => {
+      await collection.updateOne({ id }, { $push: { images: key } }, { session });
+      await this.outbox.enqueue(event, session);
+    });
   }
 }

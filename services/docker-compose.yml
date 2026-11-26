@@ -30,8 +30,10 @@ services:
       - ./catalogue-service:/app/catalogue-service
       - catalogue-service-node-modules:/app/catalogue-service/node_modules
     depends_on:
-      - mongo
-      - kafka
+      mongo:
+        condition: service_healthy
+      kafka:
+        condition: service_started
 
   cart-service:
     build:
@@ -61,8 +63,21 @@ services:
     image: mongo:7
     ports:
       - '27017:27017'
+    command: ['--replSet', 'rs0', '--bind_ip_all']
     volumes:
       - mongo-data:/data/db
+    healthcheck:
+      # Multi-document transactions (used by catalogue-service's outbox —
+      # see infra/outbox/) require Mongo to be a replica set, even a
+      # single-node one. This initiates rs0 on the first check and is a
+      # harmless no-op (already initialized) on every one after, so
+      # catalogue-service never races an uninitiated replica set.
+      test: >
+        mongosh --quiet --eval "try { rs.status().ok } catch (e) { rs.initiate() }"
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
 
   redis:
     image: redis:7-alpine
