@@ -83,6 +83,12 @@ Both services run 2 replicas here on purpose — the Ingress load balances
 across both pods of whichever service you hit, which is the actual reason
 to route through a gateway instead of hitting a pod directly.
 
+`96-pr-cleanup-rbac.yaml` is harmless here but does nothing on a local
+`kind` cluster — it grants a Kubernetes RBAC group permission that only
+an EKS *access entry* (an AWS-specific concept; see
+`../terraform/ephemeral/main.tf`) ever maps a real principal into. It
+matters on the actual EKS cluster — see "Feature environments" below.
+
 ## 5. Try it
 
 ```
@@ -105,3 +111,12 @@ kind delete cluster --name catalogue
 
 Deletes everything — no lingering cost, nothing left running. Recreate
 from step 1 whenever you want to demo it again.
+
+## Feature environments (EKS only)
+
+[`overlays/feature/`](overlays/feature/README.md) stamps out a
+namespaced copy of catalogue-service + cart-service per PR, on the real
+EKS cluster (`../terraform/`) — pointed at the same dev Mongo/Kafka/Redis
+rather than new ones, and deleted automatically when the PR closes. Not
+applicable to this local `kind` setup, which already throws the whole
+cluster away between demos.

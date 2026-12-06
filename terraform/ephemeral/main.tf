@@ -8,6 +8,14 @@ locals {
   }
 }
 
+# Looked up by name rather than via a remote-state data source: it's in
+# persistent/'s state, a different Terraform root, and this is the one
+# cross-root reference this config needs. The role itself is defined in
+# ../persistent/github-oidc.tf.
+data "aws_iam_role" "github_actions_pr_cleanup" {
+  name = "${var.project_name}-github-actions-pr-cleanup"
+}
+
 data "aws_availability_zones" "available" {
   filter {
     name   = "opt-in-status"
@@ -83,6 +91,18 @@ module "eks" {
       min_size       = var.node_min_size
       max_size       = var.node_max_size
       desired_size   = var.node_desired_size
+    }
+  }
+
+  # Maps the GitHub Actions PR-cleanup role to a Kubernetes RBAC group —
+  # no AWS-managed policy attached, since the actual permission (delete
+  # Namespace objects, nothing else) is granted by a ClusterRoleBinding
+  # to this same group name. See ../../k8s/96-pr-cleanup-rbac.yaml.
+  access_entries = {
+    github_actions_pr_cleanup = {
+      principal_arn     = data.aws_iam_role.github_actions_pr_cleanup.arn
+      kubernetes_groups = ["pr-cleanup"]
+      type              = "STANDARD"
     }
   }
 

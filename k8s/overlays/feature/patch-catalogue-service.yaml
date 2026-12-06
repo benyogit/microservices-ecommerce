@@ -1,0 +1,31 @@
+# Mongo/Kafka stay the shared dev instances (cross-namespace service
+# DNS, catalogue-service's actual Deployment and ConfigMap for the Mongo
+# namespace is unaffected) — only the database name and topics are
+# scoped per-PR so test writes/events never collide with dev's or
+# another PR's.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: catalogue-service-config
+data:
+  MONGO_URI: mongodb://mongo.catalogue.svc.cluster.local:27017
+  MONGO_DB_NAME: catalogue-__PR__
+  KAFKA_BROKERS: kafka.catalogue.svc.cluster.local:9092
+  PRODUCT_TOPIC: catalogue.product.__PR__
+  CATEGORY_TOPIC: catalogue.category.__PR__
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: catalogue-service
+spec:
+  # One replica — this runs alongside however many other PRs are open
+  # on the same small node group, and it's torn down the moment the PR
+  # is, so the redundancy dev/prod want doesn't buy anything here.
+  replicas: 1
+  template:
+    spec:
+      containers:
+        - name: catalogue-service
+          image: __IMAGE_CATALOGUE__
+          imagePullPolicy: IfNotPresent

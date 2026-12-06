@@ -1,0 +1,88 @@
+# Namespace-agnostic building block for k8s/overlays/feature — the
+# per-PR overlay sets the namespace at render time. Not used directly by
+# the main dev deploy; that stays k8s/30-catalogue-service.yaml, which
+# targets local `kind` (imagePullPolicy: Never) rather than ECR images.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: catalogue-service-config
+data:
+  PORT: "3000"
+  MONGO_URI: mongodb://mongo:27017
+  MONGO_DB_NAME: catalogue
+  KAFKA_BROKERS: kafka:9092
+  KAFKA_CLIENT_ID: catalogue-service
+  PRODUCT_TOPIC: catalogue.product
+  CATEGORY_TOPIC: catalogue.category
+  STORAGE_BUCKET: catalogue-media
+  AWS_REGION: us-east-1
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: catalogue-service-secrets
+type: Opaque
+stringData:
+  # Same placeholder as the main dev deploy — see k8s/30-catalogue-service.yaml.
+  # Real per-service AWS access (IRSA) is tracked in terraform/README.md,
+  # not solved here.
+  AWS_ACCESS_KEY_ID: local
+  AWS_SECRET_ACCESS_KEY: local
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: catalogue-service
+  labels:
+    app: catalogue-service
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: catalogue-service
+  template:
+    metadata:
+      labels:
+        app: catalogue-service
+    spec:
+      containers:
+        - name: catalogue-service
+          image: catalogue-service:local
+          imagePullPolicy: Never
+          ports:
+            - containerPort: 3000
+          envFrom:
+            - configMapRef:
+                name: catalogue-service-config
+            - secretRef:
+                name: catalogue-service-secrets
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 3000
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 3000
+            initialDelaySeconds: 10
+            periodSeconds: 20
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: catalogue-service
+spec:
+  selector:
+    app: catalogue-service
+  ports:
+    - port: 3000
+      targetPort: 3000

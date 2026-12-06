@@ -1,0 +1,27 @@
+# Redis stays the shared dev instance too — CART_KEY_PREFIX (see
+# services/cart-service/features/cart/cart.repository.ts) is what keeps
+# this PR's carts from colliding with dev's or another PR's in that
+# same instance, since Redis has no per-tenant database-name concept
+# like Mongo's.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: cart-service-config
+data:
+  REDIS_URL: redis://redis.catalogue.svc.cluster.local:6379
+  CART_KEY_PREFIX: "__PR__:"
+  KAFKA_BROKERS: kafka.catalogue.svc.cluster.local:9092
+  CART_TOPIC: cart.events.__PR__
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cart-service
+spec:
+  replicas: 1
+  template:
+    spec:
+      containers:
+        - name: cart-service
+          image: __IMAGE_CART__
+          imagePullPolicy: IfNotPresent

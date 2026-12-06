@@ -15,3 +15,15 @@ variable "service_names" {
   type        = list(string)
   default     = ["catalogue-service", "cart-service"]
 }
+
+variable "environment" {
+  description = "Must match ephemeral/'s environment, since it's used to derive the EKS cluster's ARN for the CI role's permissions below."
+  type        = string
+  default     = "dev"
+}
+
+variable "github_repository" {
+  description = "\"owner/repo\" allowed to assume the PR-cleanup CI role, enforced via the OIDC token's `sub` claim — not just anyone who finds the role ARN."
+  type        = string
+  default     = "benyogit/microservices-ecommerce"
+}

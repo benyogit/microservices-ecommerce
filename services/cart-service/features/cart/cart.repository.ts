@@ -7,6 +7,10 @@ import { Cart } from './cart';
 // gap, short enough that Redis doesn't accumulate carts forever.
 const CART_TTL_SECONDS = Number(process.env.CART_TTL_SECONDS ?? 60 * 60 * 24 * 30);
 
+// Lets a feature-environment's cart-service share the same Redis instance
+// as dev without mixing carts — see k8s/overlays/feature.
+const CART_KEY_PREFIX = process.env.CART_KEY_PREFIX ?? '';
+
 export interface CartRepository {
   getCart(userId: string): Promise<Cart | null>;
   saveCart(cart: Cart): Promise<void>;
@@ -18,7 +22,7 @@ export class RedisCartRepository implements CartRepository {
   constructor(@inject(TYPES.RedisConnection) private readonly redis: RedisConnection) {}
 
   private key(userId: string): string {
-    return `cart:${userId}`;
+    return `${CART_KEY_PREFIX}cart:${userId}`;
   }
 
   async getCart(userId: string): Promise<Cart | null> {

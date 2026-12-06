@@ -1,0 +1,14 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# __PR_NAMESPACE__ is substituted by render.sh — never apply this
+# directory as-is. A valid-looking placeholder (not e.g. "REPLACE_ME")
+# so this file still builds on its own for a sanity check.
+namespace: __PR_NAMESPACE__
+
+resources:
+  - ../../base
+
+patches:
+  - path: patch-catalogue-service.yaml
+  - path: patch-cart-service.yaml

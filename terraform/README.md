@@ -5,10 +5,11 @@ EKS. Split into two Terraform roots with different lifecycles, because
 they're meant to be destroyed on different schedules:
 
 - **`persistent/`** — the Terraform state backend (S3 bucket + DynamoDB
-  lock table) and the ECR repositories. Applied once, rarely touched
-  again. Every resource here has `lifecycle { prevent_destroy = true }`
-  as a guard against ever running `terraform destroy` against this root
-  by habit.
+  lock table), the ECR repositories, and an AWS IAM OIDC provider + role
+  that lets GitHub Actions authenticate to AWS without a stored
+  credential. Applied once, rarely touched again. Every state/ECR
+  resource here has `lifecycle { prevent_destroy = true }` as a guard
+  against ever running `terraform destroy` against this root by habit.
 - **`ephemeral/`** — the VPC, EKS cluster, and node group. Meant to be
   destroyed every night and rebuilt every morning: an idle EKS control
   plane costs money every hour it exists regardless of whether anything
@@ -49,6 +50,14 @@ cd ../
 This only needs to run again if `persistent/` is ever destroyed and
 recreated (which should essentially never happen).
 
+Finally, set the GitHub Actions repository variable the PR-cleanup
+workflow needs (Settings > Secrets and variables > Actions > Variables):
+
+```sh
+terraform -chdir=persistent output -raw github_actions_pr_cleanup_role_arn
+# -> set this as AWS_OIDC_ROLE_ARN
+```
+
 ## Nightly cycle
 
 ```sh
@@ -73,6 +82,17 @@ hand (or wired into whatever scheduler you prefer later; a GitHub Actions
 cron workflow calling `terraform apply`/`destroy` is the natural next
 step, just not built here).
 
+## Feature environments
+
+`k8s/overlays/feature/` (see its own README) deploys a namespaced,
+per-PR copy of catalogue-service/cart-service onto this same cluster,
+pointed at the same dev Mongo/Kafka/Redis rather than new ones. The EKS
+cluster's `access_entries` (`ephemeral/main.tf`) and the IAM role from
+`persistent/github-oidc.tf` are what let
+`.github/workflows/pr-cleanup.yml` delete a PR's namespace automatically
+on merge/close — nothing else in this Terraform is specific to that
+feature; it's the same cluster either way.
+
 ## Why this instance type / node count
 
 `eks_managed_node_groups.default` defaults to two `t3.medium` nodes —
@@ -92,3 +112,11 @@ only exists for a working day. Bump `node_instance_type`/`node_desired_size`
 - **A tighter `cluster_endpoint_public_access_cidrs`** — wide open by
   default, which is a reasonable tradeoff for a cluster that's only ever
   up for a few hours at a time, not for anything longer-lived.
+- **Building/pushing PR images to ECR** — `k8s/overlays/feature/render.sh`
+  deploys whatever image reference it's given; nothing here builds or
+  tags one per PR yet.
+- **Restricting `pr-cleanup`'s delete-namespace RBAC to only `pr-*`
+  names** — Kubernetes RBAC can't express a name pattern, only a
+  resource type, so the real scoping today is the IAM trust policy
+  (only this repo's `pull_request` workflows can assume the role) —
+  see `k8s/96-pr-cleanup-rbac.yaml`'s comment.

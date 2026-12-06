@@ -1,0 +1,33 @@
+# Grants the EKS access entry for the GitHub Actions PR-cleanup role
+# (terraform/ephemeral/main.tf's `access_entries`, trust policy in
+# terraform/persistent/github-oidc.tf) exactly one real permission:
+# delete Namespace objects. That's broader than "only pr-* namespaces"
+# at the Kubernetes API level — RBAC can't express a name pattern, only
+# a resource type — so the actual scoping happens one layer up: the IAM
+# role can only be assumed by this repo's `pull_request`-triggered
+# workflows, and the only namespace name that workflow ever passes is
+# derived straight from the PR number
+# (.github/workflows/pr-cleanup.yml). Worth tightening (e.g. an
+# admission policy restricting the verb to names matching `pr-*`)
+# before binding this ClusterRole to any less tightly-scoped principal.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: pr-cleanup
+rules:
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    verbs: ["get", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: pr-cleanup
+subjects:
+  - kind: Group
+    name: pr-cleanup
+    apiGroup: rbac.authorization.k8s.io
+roleRef:
+  kind: ClusterRole
+  name: pr-cleanup
+  apiGroup: rbac.authorization.k8s.io

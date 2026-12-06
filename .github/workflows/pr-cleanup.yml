@@ -1,0 +1,57 @@
+name: Delete PR feature environment
+
+# Fires when a PR closes, merged or not — either way its feature
+# environment (if it had one; see k8s/overlays/feature/render.sh) is
+# done. Also a free safety net exists if this ever fails to fire: the
+# whole EKS cluster this runs against is itself destroyed and rebuilt
+# every night (terraform/README.md), so nothing lingers more than a day
+# regardless.
+on:
+  pull_request:
+    types: [closed]
+
+# id-token: write is what lets this workflow exchange its own OIDC
+# token for temporary AWS credentials — no stored AWS secret needed.
+# See terraform/persistent/github-oidc.tf for the trust policy this
+# depends on (scoped to this repo's pull_request workflows only).
+permissions:
+  id-token: write
+  contents: read
+
+env:
+  AWS_REGION: us-east-1
+  EKS_CLUSTER_NAME: microservices-ecommerce-dev
+
+jobs:
+  delete-namespace:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Configure AWS credentials via OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          # Set from `terraform output github_actions_pr_cleanup_role_arn`
+          # in terraform/persistent/ — repo Settings > Secrets and
+          # variables > Actions > Variables.
+          role-to-assume: ${{ vars.AWS_OIDC_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Check whether the dev cluster currently exists
+        id: cluster
+        run: |
+          if aws eks describe-cluster --name "$EKS_CLUSTER_NAME" >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Point kubectl at the cluster
+        if: steps.cluster.outputs.exists == 'true'
+        run: aws eks update-kubeconfig --name "$EKS_CLUSTER_NAME" --region "$AWS_REGION"
+
+      - name: Delete this PR's namespace
+        if: steps.cluster.outputs.exists == 'true'
+        run: kubectl delete namespace "pr-${{ github.event.pull_request.number }}" --ignore-not-found
+
+      - name: Nothing to clean up
+        if: steps.cluster.outputs.exists == 'false'
+        run: echo "Dev cluster doesn't exist right now (nightly destroy already ran, or it was never applied this cycle) — nothing to delete."

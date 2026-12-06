@@ -80,6 +80,12 @@ finalizing an order — don't trust the cart's snapshot for money math.
 
 ## Configuration
 
+`CART_KEY_PREFIX` lets multiple deployments share one Redis instance
+without their carts colliding — set to e.g. `pr-123:` for a feature
+environment pointed at the shared dev Redis (see
+`../../k8s/overlays/feature`). Unset in normal dev/prod, where there's
+only one deployment per Redis instance and no collision to avoid.
+
 | Env var                       | Default                     |
 | ------------------------------ | ---------------------------- |
 | `PORT`                          | `3001`                       |
@@ -87,6 +93,7 @@ finalizing an order — don't trust the cart's snapshot for money math.
 | `REDIS_CONNECT_TIMEOUT_MS`      | `5000`                       |
 | `REDIS_MAX_CONNECT_RETRIES`     | `3`                          |
 | `CART_TTL_SECONDS`              | `2592000` (30 days)          |
+| `CART_KEY_PREFIX`               | unset (no prefix)            |
 | `EVENT_BUS`                     | `kafka` (or `rabbitmq`)      |
 | `KAFKA_BROKERS`                 | `localhost:9092`             |
 | `KAFKA_CLIENT_ID`               | `cart-service`                |
