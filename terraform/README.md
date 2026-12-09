@@ -50,12 +50,15 @@ cd ../
 This only needs to run again if `persistent/` is ever destroyed and
 recreated (which should essentially never happen).
 
-Finally, set the GitHub Actions repository variable the PR-cleanup
-workflow needs (Settings > Secrets and variables > Actions > Variables):
+Finally, set the GitHub Actions repository variables the two workflows
+need (Settings > Secrets and variables > Actions > Variables):
 
 ```sh
 terraform -chdir=persistent output -raw github_actions_pr_cleanup_role_arn
 # -> set this as AWS_OIDC_ROLE_ARN
+
+terraform -chdir=persistent output -raw github_actions_idle_destroy_role_arn
+# -> set this as AWS_IDLE_DESTROY_ROLE_ARN
 ```
 
 ## Nightly cycle
@@ -69,18 +72,34 @@ terraform apply
 # get kubectl pointed at the new cluster (also printed as an output)
 aws eks update-kubeconfig --name microservices-ecommerce-dev --region us-east-1
 
+# install ingress-nginx — the AWS manifest (Service: type=LoadBalancer),
+# not kind's from ../../k8s/README.md step 2. EKS provisions a Classic
+# ELB for this automatically with no extra setup (AWS Load Balancer
+# Controller not installed/needed for this), and that ELB is also what
+# idle-destroy.yml watches for traffic — see "Idle-destroy" below.
+kubectl apply -f https://raw.githubusercontent.com/kubernetes/ingress-nginx/main/deploy/static/provider/aws/deploy.yaml
+kubectl wait --namespace ingress-nginx \
+  --for=condition=ready pod \
+  --selector=app.kubernetes.io/component=controller \
+  --timeout=180s
+
 # bring the app up on it
 kubectl apply -f ../../k8s/
-# ... plus ingress-nginx, per ../../k8s/README.md
 
-# night
+# night — delete ingress-nginx FIRST. Its load balancer is an AWS
+# resource that Kubernetes provisioned, not something Terraform created
+# or tracks; destroying the VPC/cluster out from under it instead of
+# letting the in-cluster controller deprovision it first leaves that
+# load balancer orphaned, billing forever with nothing in any Terraform
+# state to show for it — exactly the cost this whole nightly teardown
+# exists to avoid.
+kubectl delete namespace ingress-nginx --wait --timeout=120s
 terraform destroy
 ```
 
-Nothing here triggers this automatically yet — these commands are run by
-hand (or wired into whatever scheduler you prefer later; a GitHub Actions
-cron workflow calling `terraform apply`/`destroy` is the natural next
-step, just not built here).
+Destroy is automated now (see "Idle-destroy" below); apply/rebuild each
+morning is still a command you run by hand — or wire into its own
+GitHub Actions scheduled workflow later, following the same pattern.
 
 ## Feature environments
 
@@ -92,6 +111,48 @@ cluster's `access_entries` (`ephemeral/main.tf`) and the IAM role from
 `.github/workflows/pr-cleanup.yml` delete a PR's namespace automatically
 on merge/close — nothing else in this Terraform is specific to that
 feature; it's the same cluster either way.
+
+## Idle-destroy
+
+`.github/workflows/idle-destroy.yml` runs hourly and tears the cluster
+down itself once there's been genuinely no traffic for a while — this
+is on top of the nightly cycle above, for whenever the app just isn't
+being used (a demo you forgot to tear down, a quiet weekend), not only
+overnight.
+
+What it checks: the Ingress's Classic ELB's `RequestCount` in
+CloudWatch (`AWS/ELB` namespace), summed over a trailing window
+(`IDLE_WINDOW_HOURS`, default 3h). Zero requests in that window
+(`IDLE_REQUEST_THRESHOLD`, default 0) → delete `ingress-nginx` (so its
+load balancer is deprovisioned properly — same ordering reason as the
+nightly cycle above) → `terraform destroy`. No signal at all (no load
+balancer found, e.g. ingress-nginx was never installed) is treated as
+"can't tell," not as "idle" — it skips rather than guessing.
+
+It authenticates via its own IAM role (`persistent/github-oidc.tf`'s
+`github_actions_idle_destroy`), separate from the PR-cleanup role,
+because its job is categorically bigger: deleting one PR's namespace
+vs. destroying the entire VPC/EKS cluster. That role's trust policy is
+scoped to this repo's scheduled (cron) runs on `main` specifically —
+nothing else can assume it. Its permission policy, by contrast, is
+genuinely broad within EC2/EKS/IAM (tag-scoped to this project's
+resources where AWS supports that), because that's what actually
+destroying a VPC and EKS cluster requires — no more than whoever's
+been running `terraform destroy` by hand already has, just on a timer
+now instead of a person.
+
+**This destroys; it does not rebuild.** Once CloudWatch has no load
+balancer left to measure, there's no signal to detect "activity"
+returning — bringing the cluster back up is still the manual
+`terraform apply` step (or your own scheduled-apply workflow, not
+built here).
+
+**Disclosed limitation**: this hasn't been exercised against a real
+`terraform destroy` run — no Terraform CLI was available to test with
+in the sandbox this was written in (see commit history for the
+specifics). Treat the first live run as a test and watch it; the IAM
+policy is a reasonable-effort reconstruction of what `terraform
+destroy` needs, not something verified end-to-end.
 
 ## Why this instance type / node count
 
@@ -108,7 +169,8 @@ only exists for a working day. Bump `node_instance_type`/`node_desired_size`
   `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY` env vars it uses today) —
   `ephemeral/outputs.tf` exposes `oidc_provider_arn` and
   `cluster_oidc_issuer_url` for exactly this, but no role is defined yet.
-- **Scheduled apply/destroy** — see "Nightly cycle" above.
+- **Scheduled apply** (rebuilding each morning, or after an idle-destroy)
+  — only destroy is automated; see "Idle-destroy" above.
 - **A tighter `cluster_endpoint_public_access_cidrs`** — wide open by
   default, which is a reasonable tradeoff for a cluster that's only ever
   up for a few hours at a time, not for anything longer-lived.

@@ -27,3 +27,9 @@ variable "github_repository" {
   type        = string
   default     = "benyogit/microservices-ecommerce"
 }
+
+variable "github_default_branch" {
+  description = "Scopes the idle-destroy CI role's trust policy — scheduled (cron) workflow runs present an OIDC `sub` claim tied to this branch, not to a PR."
+  type        = string
+  default     = "main"
+}

@@ -19,3 +19,8 @@ output "github_actions_pr_cleanup_role_arn" {
   description = "Set this as the AWS_OIDC_ROLE_ARN repository variable in GitHub Actions (Settings > Secrets and variables > Actions > Variables) — .github/workflows/pr-cleanup.yml reads it from there."
   value       = aws_iam_role.github_actions_pr_cleanup.arn
 }
+
+output "github_actions_idle_destroy_role_arn" {
+  description = "Set this as the AWS_IDLE_DESTROY_ROLE_ARN repository variable in GitHub Actions — .github/workflows/idle-destroy.yml reads it from there."
+  value       = aws_iam_role.github_actions_idle_destroy.arn
+}

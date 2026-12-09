@@ -1,0 +1,176 @@
+name: Destroy EKS cluster when idle
+
+# Runs on a schedule (not on push/PR) — there's no event that means
+# "the app went idle," so this has to poll. Checks real traffic via the
+# Ingress's load balancer CloudWatch metrics and tears the whole
+# cluster down if there's been none for a while. See
+# terraform/README.md's "Idle-destroy" section for the full design and
+# its tradeoffs — most importantly: this destroys, it does not rebuild.
+# Bringing the cluster back up is still the existing manual
+# `cd terraform/ephemeral && terraform apply` step (or the nightly
+# cycle, if that ever gets automated too).
+on:
+  schedule:
+    # Hourly, offset off the top of the hour as a minor courtesy to
+    # GitHub's scheduler (many workflows across the world fire at :00).
+    - cron: "7 * * * *"
+  workflow_dispatch: {} # for manually testing a run
+
+permissions:
+  id-token: write
+  contents: read
+
+env:
+  AWS_REGION: us-east-1
+  PROJECT_NAME: microservices-ecommerce
+  ENVIRONMENT: dev
+  EKS_CLUSTER_NAME: microservices-ecommerce-dev
+  # Destroy once RequestCount summed over this trailing window is below
+  # this threshold. 3h/0 means "truly no requests in the last 3 hours,"
+  # not just "traffic happens to be low right now."
+  IDLE_WINDOW_HOURS: "3"
+  IDLE_REQUEST_THRESHOLD: "0"
+
+jobs:
+  check-and-destroy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Configure AWS credentials via OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          # Set from `terraform output github_actions_idle_destroy_role_arn`
+          # in terraform/persistent/ — repo Settings > Secrets and
+          # variables > Actions > Variables. Deliberately a *different*
+          # role than pr-cleanup.yml uses — see
+          # terraform/persistent/github-oidc.tf's comment on why.
+          role-to-assume: ${{ vars.AWS_IDLE_DESTROY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Check whether the cluster currently exists
+        id: cluster
+        run: |
+          set -euo pipefail
+          if aws eks describe-cluster --name "$EKS_CLUSTER_NAME" >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Nothing to do — cluster already down
+        if: steps.cluster.outputs.exists == 'false'
+        run: echo "No cluster named $EKS_CLUSTER_NAME right now — already destroyed, or never applied this cycle."
+
+      - name: Find the Ingress's load balancer
+        id: lb
+        if: steps.cluster.outputs.exists == 'true'
+        run: |
+          set -euo pipefail
+          # Classic ELB, per EKS's default Service-type-LoadBalancer
+          # behavior (no AWS Load Balancer Controller installed) — see
+          # terraform/README.md. Found by the tag Kubernetes itself
+          # puts on it, via the Resource Groups Tagging API, which
+          # works the same way regardless of load balancer type (so
+          # this step doesn't need to change if an ALB/NLB ever
+          # replaces the Classic ELB).
+          arn=$(aws resourcegroupstaggingapi get-resources \
+            --resource-type-filters elasticloadbalancing:loadbalancer \
+            --tag-filters "Key=kubernetes.io/cluster/${EKS_CLUSTER_NAME},Values=owned" \
+            --query 'ResourceTagMappingList[0].ResourceARN' \
+            --output text)
+
+          if [ -z "$arn" ] || [ "$arn" = "None" ]; then
+            echo "found=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          echo "found=true" >> "$GITHUB_OUTPUT"
+          # Classic ELB ARN: arn:aws:elasticloadbalancing:region:account:loadbalancer/<name>
+          echo "name=${arn##*/}" >> "$GITHUB_OUTPUT"
+
+      - name: No load balancer found — skip rather than guess
+        if: steps.cluster.outputs.exists == 'true' && steps.lb.outputs.found == 'false'
+        run: echo "No Ingress load balancer tagged for $EKS_CLUSTER_NAME — ingress-nginx may not be installed yet. Not treating 'no signal' as 'idle'; skipping this run."
+
+      - name: Check request volume over the trailing window
+        id: activity
+        if: steps.cluster.outputs.exists == 'true' && steps.lb.outputs.found == 'true'
+        run: |
+          set -euo pipefail
+          end=$(date -u +%Y-%m-%dT%H:%M:%S)
+          start=$(date -u -d "${IDLE_WINDOW_HOURS} hours ago" +%Y-%m-%dT%H:%M:%S)
+          period=$(( IDLE_WINDOW_HOURS * 3600 ))
+
+          total=$(aws cloudwatch get-metric-statistics \
+            --namespace AWS/ELB \
+            --metric-name RequestCount \
+            --dimensions "Name=LoadBalancerName,Value=${{ steps.lb.outputs.name }}" \
+            --start-time "$start" \
+            --end-time "$end" \
+            --period "$period" \
+            --statistics Sum \
+            --query 'sum(Datapoints[].Sum)' \
+            --output text)
+
+          [ "$total" = "None" ] && total=0
+          echo "Requests in the last ${IDLE_WINDOW_HOURS}h: $total"
+          echo "total=$total" >> "$GITHUB_OUTPUT"
+
+          # Bash can't compare floats directly; CloudWatch Sum can come
+          # back as e.g. "0.0", so go through awk rather than [ -le ].
+          if awk -v t="$total" -v thresh="$IDLE_REQUEST_THRESHOLD" 'BEGIN { exit !(t <= thresh) }'; then
+            echo "idle=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "idle=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Still active — nothing to do
+        if: steps.activity.outputs.idle == 'false'
+        run: echo "${{ steps.activity.outputs.total }} requests in the last ${IDLE_WINDOW_HOURS}h — leaving the cluster up."
+
+      - name: Point kubectl at the cluster
+        if: steps.activity.outputs.idle == 'true'
+        run: aws eks update-kubeconfig --name "$EKS_CLUSTER_NAME" --region "$AWS_REGION"
+
+      - name: Delete ingress-nginx first, so its load balancer is deprovisioned
+        if: steps.activity.outputs.idle == 'true'
+        run: |
+          set -euo pipefail
+          # The load balancer above is a Kubernetes-managed AWS
+          # resource, not a Terraform one — `terraform destroy` below
+          # only knows about what it created directly (the VPC, the
+          # cluster). Deleting the Service/namespace first lets the
+          # in-cluster controller deprovision the ELB properly; doing
+          # `terraform destroy` first would delete the VPC/subnets out
+          # from under it and orphan a load balancer that bills forever
+          # with nothing left in any Terraform state to show for it —
+          # exactly the cost this workflow exists to avoid.
+          kubectl delete namespace ingress-nginx --ignore-not-found --wait=true --timeout=120s
+
+      - name: Set up Terraform
+        if: steps.activity.outputs.idle == 'true'
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_wrapper: false
+
+      - name: Destroy the cluster
+        if: steps.activity.outputs.idle == 'true'
+        working-directory: terraform/ephemeral
+        run: |
+          set -euo pipefail
+          account_id=$(aws sts get-caller-identity --query Account --output text)
+
+          # Deterministic, not read from persistent/'s output: persistent/
+          # uses local state (see terraform/README.md's bootstrap section),
+          # which this fresh CI checkout has no access to. The bucket/
+          # table names are stable given PROJECT_NAME + account ID, so
+          # they're computed here instead.
+          cat > backend.hcl <<EOF
+          bucket         = "${PROJECT_NAME}-tf-state-${account_id}"
+          key            = "ephemeral/terraform.tfstate"
+          region         = "${AWS_REGION}"
+          dynamodb_table = "${PROJECT_NAME}-tf-lock"
+          encrypt        = true
+          EOF
+
+          terraform init -backend-config=backend.hcl
+          terraform destroy -auto-approve
