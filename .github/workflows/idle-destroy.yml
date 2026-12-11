@@ -38,12 +38,13 @@ jobs:
       - name: Configure AWS credentials via OIDC
         uses: aws-actions/configure-aws-credentials@v4
         with:
-          # Set from `terraform output github_actions_idle_destroy_role_arn`
+          # Set from `terraform output github_actions_infra_lifecycle_role_arn`
           # in terraform/persistent/ — repo Settings > Secrets and
-          # variables > Actions > Variables. Deliberately a *different*
-          # role than pr-cleanup.yml uses — see
-          # terraform/persistent/github-oidc.tf's comment on why.
-          role-to-assume: ${{ vars.AWS_IDLE_DESTROY_ROLE_ARN }}
+          # variables > Actions > Variables. Shared with
+          # rebuild-cluster.yml; deliberately a *different* role than
+          # pr-cleanup.yml uses — see terraform/persistent/github-oidc.tf's
+          # comment on why.
+          role-to-assume: ${{ vars.AWS_INFRA_LIFECYCLE_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
 
       - name: Check whether the cluster currently exists

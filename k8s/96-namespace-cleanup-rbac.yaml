@@ -1,0 +1,41 @@
+# Grants the EKS access entry for both GitHub Actions CI roles
+# (terraform/ephemeral/main.tf's `access_entries`, trust policies in
+# terraform/persistent/github-oidc.tf) exactly one real permission:
+# delete Namespace objects. Shared by two different jobs —
+# pr-cleanup.yml deletes one PR's namespace; idle-destroy.yml/
+# rebuild-cluster.yml delete the `ingress-nginx` namespace to
+# deprovision its load balancer before tearing down the cluster
+# itself — because the permission needed is identical in both cases.
+#
+# That's broader than "only these specific namespaces" at the
+# Kubernetes API level — RBAC can't express a name pattern, only a
+# resource type — so the actual scoping happens one layer up: each IAM
+# role can only be assumed by this repo's own workflows (pull_request
+# for one, main-branch schedule/dispatch for the other), and neither
+# workflow ever passes an arbitrary namespace name — see
+# .github/workflows/pr-cleanup.yml, idle-destroy.yml and
+# rebuild-cluster.yml for exactly what each one deletes. Worth
+# tightening (e.g. an admission policy restricting the verb to a
+# specific allow-list of names) before binding this ClusterRole to any
+# less tightly-scoped principal.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: namespace-cleanup
+rules:
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    verbs: ["get", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: namespace-cleanup
+subjects:
+  - kind: Group
+    name: namespace-cleanup
+    apiGroup: rbac.authorization.k8s.io
+roleRef:
+  kind: ClusterRole
+  name: namespace-cleanup
+  apiGroup: rbac.authorization.k8s.io

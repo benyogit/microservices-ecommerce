@@ -50,23 +50,27 @@ cd ../
 This only needs to run again if `persistent/` is ever destroyed and
 recreated (which should essentially never happen).
 
-Finally, set the GitHub Actions repository variables the two workflows
-need (Settings > Secrets and variables > Actions > Variables):
+Finally, set the GitHub Actions repository variables the three
+workflows need (Settings > Secrets and variables > Actions >
+Variables):
 
 ```sh
 terraform -chdir=persistent output -raw github_actions_pr_cleanup_role_arn
 # -> set this as AWS_OIDC_ROLE_ARN
 
-terraform -chdir=persistent output -raw github_actions_idle_destroy_role_arn
-# -> set this as AWS_IDLE_DESTROY_ROLE_ARN
+terraform -chdir=persistent output -raw github_actions_infra_lifecycle_role_arn
+# -> set this as AWS_INFRA_LIFECYCLE_ROLE_ARN
 ```
 
-## Nightly cycle
+## Bringing it up and down
+
+Normally this is two button-presses, not commands — see "Rebuild" and
+"Idle-destroy" below. The manual sequence they each automate:
 
 ```sh
 cd ephemeral
 
-# morning
+# up
 terraform apply
 
 # get kubectl pointed at the new cluster (also printed as an output)
@@ -86,20 +90,28 @@ kubectl wait --namespace ingress-nginx \
 # bring the app up on it
 kubectl apply -f ../../k8s/
 
-# night — delete ingress-nginx FIRST. Its load balancer is an AWS
+# down — delete ingress-nginx FIRST. Its load balancer is an AWS
 # resource that Kubernetes provisioned, not something Terraform created
 # or tracks; destroying the VPC/cluster out from under it instead of
 # letting the in-cluster controller deprovision it first leaves that
 # load balancer orphaned, billing forever with nothing in any Terraform
-# state to show for it — exactly the cost this whole nightly teardown
-# exists to avoid.
+# state to show for it — exactly the cost all of this exists to avoid.
 kubectl delete namespace ingress-nginx --wait --timeout=120s
 terraform destroy
 ```
 
-Destroy is automated now (see "Idle-destroy" below); apply/rebuild each
-morning is still a command you run by hand — or wire into its own
-GitHub Actions scheduled workflow later, following the same pattern.
+## Rebuild
+
+`.github/workflows/rebuild-cluster.yml` — `workflow_dispatch` only, run
+by hand from the Actions tab right before you actually need the
+cluster (a demo, an interview). Runs the full "up" sequence above:
+`terraform apply`, install ingress-nginx, `kubectl apply -f k8s/`, and
+prints the Ingress's hostname at the end.
+
+Deliberately **not** on a schedule: idle-destroy exists to stop paying
+for the cluster when nobody's using it, so an automatic rebuild would
+just undo that saving on a timer, bringing the cluster up for hours
+nobody looks at. You decide when it's worth paying for.
 
 ## Feature environments
 
@@ -115,44 +127,46 @@ feature; it's the same cluster either way.
 ## Idle-destroy
 
 `.github/workflows/idle-destroy.yml` runs hourly and tears the cluster
-down itself once there's been genuinely no traffic for a while — this
-is on top of the nightly cycle above, for whenever the app just isn't
-being used (a demo you forgot to tear down, a quiet weekend), not only
-overnight.
+down itself once there's been genuinely no traffic for a while — for
+whenever the app just isn't being used (a demo you forgot to tear
+down, a quiet weekend), not only overnight.
 
 What it checks: the Ingress's Classic ELB's `RequestCount` in
 CloudWatch (`AWS/ELB` namespace), summed over a trailing window
 (`IDLE_WINDOW_HOURS`, default 3h). Zero requests in that window
 (`IDLE_REQUEST_THRESHOLD`, default 0) → delete `ingress-nginx` (so its
-load balancer is deprovisioned properly — same ordering reason as the
-nightly cycle above) → `terraform destroy`. No signal at all (no load
-balancer found, e.g. ingress-nginx was never installed) is treated as
-"can't tell," not as "idle" — it skips rather than guessing.
+load balancer is deprovisioned properly — same ordering reason as
+"Bringing it up and down" above) → `terraform destroy`. No signal at
+all (no load balancer found, e.g. ingress-nginx was never installed)
+is treated as "can't tell," not as "idle" — it skips rather than
+guessing.
 
 It authenticates via its own IAM role (`persistent/github-oidc.tf`'s
-`github_actions_idle_destroy`), separate from the PR-cleanup role,
-because its job is categorically bigger: deleting one PR's namespace
-vs. destroying the entire VPC/EKS cluster. That role's trust policy is
-scoped to this repo's scheduled (cron) runs on `main` specifically —
-nothing else can assume it. Its permission policy, by contrast, is
-genuinely broad within EC2/EKS/IAM (tag-scoped to this project's
-resources where AWS supports that), because that's what actually
-destroying a VPC and EKS cluster requires — no more than whoever's
-been running `terraform destroy` by hand already has, just on a timer
-now instead of a person.
+`github_actions_infra_lifecycle` — shared with rebuild-cluster.yml,
+since apply and destroy need the identical permission set), separate
+from the PR-cleanup role, because its job is categorically bigger:
+deleting one PR's namespace vs. creating/destroying the entire VPC/EKS
+cluster. That role's trust policy is scoped to this repo's own
+workflow runs on `main` specifically — nothing else can assume it. Its
+permission policy, by contrast, is genuinely broad within EC2/EKS/IAM
+(tag-scoped to this project's resources where AWS supports that),
+because that's what actually creating/destroying a VPC and EKS cluster
+requires — no more than whoever's been running `terraform
+apply`/`destroy` by hand already has, just on a timer now instead of a
+person.
 
 **This destroys; it does not rebuild.** Once CloudWatch has no load
 balancer left to measure, there's no signal to detect "activity"
-returning — bringing the cluster back up is still the manual
-`terraform apply` step (or your own scheduled-apply workflow, not
-built here).
+returning — bringing the cluster back up is the manual
+`rebuild-cluster.yml` trigger above, by design (see "Rebuild" for why
+this isn't also on a schedule).
 
 **Disclosed limitation**: this hasn't been exercised against a real
-`terraform destroy` run — no Terraform CLI was available to test with
-in the sandbox this was written in (see commit history for the
-specifics). Treat the first live run as a test and watch it; the IAM
-policy is a reasonable-effort reconstruction of what `terraform
-destroy` needs, not something verified end-to-end.
+`terraform apply`/`destroy` run — no Terraform CLI was available to
+test with in the sandbox this was written in (see commit history for
+the specifics). Treat the first live run of either workflow as a test
+and watch it; the IAM policy is a reasonable-effort reconstruction of
+what apply/destroy needs, not something verified end-to-end.
 
 ## Why this instance type / node count
 
@@ -169,16 +183,15 @@ only exists for a working day. Bump `node_instance_type`/`node_desired_size`
   `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY` env vars it uses today) —
   `ephemeral/outputs.tf` exposes `oidc_provider_arn` and
   `cluster_oidc_issuer_url` for exactly this, but no role is defined yet.
-- **Scheduled apply** (rebuilding each morning, or after an idle-destroy)
-  — only destroy is automated; see "Idle-destroy" above.
+- **Scheduled apply** — rebuild is deliberately manual-only; see
+  "Rebuild" above for why.
 - **A tighter `cluster_endpoint_public_access_cidrs`** — wide open by
   default, which is a reasonable tradeoff for a cluster that's only ever
   up for a few hours at a time, not for anything longer-lived.
 - **Building/pushing PR images to ECR** — `k8s/overlays/feature/render.sh`
   deploys whatever image reference it's given; nothing here builds or
   tags one per PR yet.
-- **Restricting `pr-cleanup`'s delete-namespace RBAC to only `pr-*`
-  names** — Kubernetes RBAC can't express a name pattern, only a
-  resource type, so the real scoping today is the IAM trust policy
-  (only this repo's `pull_request` workflows can assume the role) —
-  see `k8s/96-pr-cleanup-rbac.yaml`'s comment.
+- **Restricting the shared delete-namespace RBAC to specific names** —
+  Kubernetes RBAC can't express a name pattern, only a resource type,
+  so the real scoping today is each IAM role's trust policy — see
+  `k8s/96-namespace-cleanup-rbac.yaml`'s comment.

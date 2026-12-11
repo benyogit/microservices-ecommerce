@@ -8,12 +8,16 @@ locals {
   }
 }
 
-# Looked up by name rather than via a remote-state data source: it's in
-# persistent/'s state, a different Terraform root, and this is the one
-# cross-root reference this config needs. The role itself is defined in
-# ../persistent/github-oidc.tf.
+# Looked up by name rather than via a remote-state data source: they're
+# in persistent/'s state, a different Terraform root, and these are the
+# only cross-root references this config needs. Both roles are defined
+# in ../persistent/github-oidc.tf.
 data "aws_iam_role" "github_actions_pr_cleanup" {
   name = "${var.project_name}-github-actions-pr-cleanup"
+}
+
+data "aws_iam_role" "github_actions_infra_lifecycle" {
+  name = "${var.project_name}-github-actions-infra-lifecycle"
 }
 
 data "aws_availability_zones" "available" {
@@ -94,14 +98,22 @@ module "eks" {
     }
   }
 
-  # Maps the GitHub Actions PR-cleanup role to a Kubernetes RBAC group —
-  # no AWS-managed policy attached, since the actual permission (delete
+  # Maps both CI roles to the same Kubernetes RBAC group — no
+  # AWS-managed policy attached, since the actual permission (delete
   # Namespace objects, nothing else) is granted by a ClusterRoleBinding
-  # to this same group name. See ../../k8s/96-pr-cleanup-rbac.yaml.
+  # to this group name. See ../../k8s/96-namespace-cleanup-rbac.yaml.
+  # infra-lifecycle needs this too: idle-destroy.yml/rebuild-cluster.yml
+  # delete the `ingress-nginx` namespace themselves (to deprovision its
+  # load balancer properly) before touching any AWS-level resource.
   access_entries = {
     github_actions_pr_cleanup = {
       principal_arn     = data.aws_iam_role.github_actions_pr_cleanup.arn
-      kubernetes_groups = ["pr-cleanup"]
+      kubernetes_groups = ["namespace-cleanup"]
+      type              = "STANDARD"
+    }
+    github_actions_infra_lifecycle = {
+      principal_arn     = data.aws_iam_role.github_actions_infra_lifecycle.arn
+      kubernetes_groups = ["namespace-cleanup"]
       type              = "STANDARD"
     }
   }

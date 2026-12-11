@@ -54,7 +54,7 @@ resource "aws_iam_role" "github_actions_pr_cleanup" {
 # (`aws eks update-kubeconfig`) — deleting the namespace itself is
 # authorized separately, by the EKS access entry + ClusterRole this
 # role is bound to (see ephemeral/main.tf's `access_entries` and
-# ../../k8s/96-pr-cleanup-rbac.yaml). IAM has no concept of a
+# ../../k8s/96-namespace-cleanup-rbac.yaml). IAM has no concept of a
 # Kubernetes Namespace object to scope a policy to.
 data "aws_iam_policy_document" "pr_cleanup_permissions" {
   statement {
@@ -70,28 +70,34 @@ resource "aws_iam_role_policy" "pr_cleanup_permissions" {
   policy = data.aws_iam_policy_document.pr_cleanup_permissions.json
 }
 
-# --- Idle-destroy: a second, separate role for the scheduled workflow
-# that checks for real traffic and tears the whole cluster down when
-# there's none. Kept apart from the PR-cleanup role above because its
-# job is categorically different — "can delete one Kubernetes
-# Namespace object" vs. "can run `terraform destroy` on the entire VPC
-# and EKS cluster." Mixing them would mean every PR-close event runs
-# with destroy-grade permissions it never needs.
+# --- Infra lifecycle: a second, separate role shared by the two
+# workflows that run `terraform apply`/`destroy` on ephemeral/ —
+# idle-destroy.yml (scheduled) and rebuild-cluster.yml (manual,
+# workflow_dispatch). Kept apart from the PR-cleanup role above because
+# its job is categorically different — "can delete one Kubernetes
+# Namespace object" vs. "can create/destroy the entire VPC and EKS
+# cluster." Mixing them would mean every PR-close event runs with
+# infra-admin-grade permissions it never needs. One role covers both
+# workflows rather than two near-identical ones because both present
+# the same OIDC `sub` claim (tied to the `main` branch ref, whether the
+# run was triggered by `schedule` or `workflow_dispatch`) and need the
+# identical permission set — apply and destroy are the same
+# capability in IAM's eyes.
 #
 # The permission policy below is broad within EC2/EKS/IAM — genuinely
-# as broad as `terraform destroy`/`apply` on ephemeral/ needs, which is
+# as broad as `terraform apply`/`destroy` on ephemeral/ needs, which is
 # no more than whoever has been running those commands by hand already
-# has. The actual safety boundary is the trust policy: only a scheduled
-# (cron) run of this one repo's own workflow, on `main`, can assume it
-# — not a PR, not a fork, not any other workflow.
+# has. The actual safety boundary is the trust policy: only a run of
+# this one repo's own workflows, on `main`, can assume it — not a PR,
+# not a fork, not any other branch or workflow.
 #
 # Disclosed limitation: this hasn't been exercised against a real
-# `terraform destroy` run (no Terraform CLI available in the sandbox
-# this was written in — see the repo's commit history). Treat the
-# first live run of idle-destroy.yml as a test: watch it, and expect to
-# iterate on this policy if it hits an AccessDenied partway through a
-# destroy.
-data "aws_iam_policy_document" "github_actions_idle_destroy_trust" {
+# `terraform apply`/`destroy` run (no Terraform CLI available in the
+# sandbox this was written in — see the repo's commit history). Treat
+# the first live run of either workflow as a test: watch it, and
+# expect to iterate on this policy if it hits an AccessDenied partway
+# through.
+data "aws_iam_policy_document" "github_actions_infra_lifecycle_trust" {
   statement {
     effect  = "Allow"
     actions = ["sts:AssumeRoleWithWebIdentity"]
@@ -107,8 +113,12 @@ data "aws_iam_policy_document" "github_actions_idle_destroy_trust" {
       values   = ["sts.amazonaws.com"]
     }
 
-    # A `schedule`-triggered run's `sub` claim is tied to a branch ref,
-    # not to a PR — see github_actions_trust above for the contrast.
+    # Both a `schedule`-triggered run and a `workflow_dispatch` run
+    # against the `main` branch present this same ref-based `sub`
+    # claim — see github_actions_trust above for the PR-triggered
+    # contrast. Dispatching this workflow from any other branch
+    # presents a different `sub` and simply fails to assume the role;
+    # nothing in the workflow itself needs to enforce that.
     condition {
       test     = "StringEquals"
       variable = "token.actions.githubusercontent.com:sub"
@@ -117,12 +127,12 @@ data "aws_iam_policy_document" "github_actions_idle_destroy_trust" {
   }
 }
 
-resource "aws_iam_role" "github_actions_idle_destroy" {
-  name               = "${var.project_name}-github-actions-idle-destroy"
-  assume_role_policy = data.aws_iam_policy_document.github_actions_idle_destroy_trust.json
+resource "aws_iam_role" "github_actions_infra_lifecycle" {
+  name               = "${var.project_name}-github-actions-infra-lifecycle"
+  assume_role_policy = data.aws_iam_policy_document.github_actions_infra_lifecycle_trust.json
 }
 
-data "aws_iam_policy_document" "idle_destroy_permissions" {
+data "aws_iam_policy_document" "infra_lifecycle_permissions" {
   # Reading the activity signal: the Ingress's load balancer and its
   # CloudWatch RequestCount. All read-only; none of these AWS actions
   # support resource-level restriction, hence Resource = "*" throughout
@@ -143,12 +153,9 @@ data "aws_iam_policy_document" "idle_destroy_permissions" {
     resources = ["*"]
   }
 
-  # terraform destroy (and, if this is ever used to also re-apply,
-  # terraform apply) on ephemeral/'s VPC + EKS cluster + managed node
-  # group. EC2/EKS describe/list calls don't support resource-level
-  # permissions at all, so those stay Resource = "*"; the mutating
-  # calls are scoped to this project's tagged resources where AWS
-  # supports that condition key.
+  # terraform apply/destroy on ephemeral/'s VPC + EKS cluster + managed
+  # node group. EC2/EKS describe/list calls don't support
+  # resource-level permissions at all, so those stay Resource = "*".
   statement {
     sid    = "EC2AndEKSLifecycleReadOnly"
     effect = "Allow"
@@ -165,6 +172,40 @@ data "aws_iam_policy_document" "idle_destroy_permissions" {
     resources = ["*"]
   }
 
+  # Create* actions can't be scoped by `aws:ResourceTag` — the
+  # resource doesn't carry the tag yet at the moment it's being
+  # created, so a condition requiring it would just deny the create.
+  # Resource = "*" here is normal for a role that provisions new
+  # VPCs/subnets/etc. of its own, same as any Terraform operator has.
+  statement {
+    sid    = "EC2Create"
+    effect = "Allow"
+    actions = [
+      "ec2:CreateVpc",
+      "ec2:CreateSubnet",
+      "ec2:CreateRouteTable",
+      "ec2:CreateRoute",
+      "ec2:AssociateRouteTable",
+      "ec2:CreateInternetGateway",
+      "ec2:AttachInternetGateway",
+      "ec2:CreateNatGateway",
+      "ec2:AllocateAddress",
+      "ec2:AssociateAddress",
+      "ec2:CreateSecurityGroup",
+      "ec2:AuthorizeSecurityGroupIngress",
+      "ec2:AuthorizeSecurityGroupEgress",
+      "ec2:ModifyVpcAttribute",
+      "ec2:ModifySubnetAttribute",
+      "ec2:CreateTags",
+    ]
+    resources = ["*"]
+  }
+
+  # Mutating/deleting resources that already exist — these do carry
+  # the Project tag by the time this runs (VPC/subnets/etc. are tagged
+  # inline at creation, in the statement above), so conditioning on it
+  # here is a real restriction: this role can only tear down this
+  # project's own resources, not any other VPC/subnet in the account.
   statement {
     sid    = "EC2Teardown"
     effect = "Allow"
@@ -183,7 +224,6 @@ data "aws_iam_policy_document" "idle_destroy_permissions" {
       "ec2:RevokeSecurityGroupIngress",
       "ec2:RevokeSecurityGroupEgress",
       "ec2:DeleteTags",
-      "ec2:CreateTags",
     ]
     resources = ["*"]
     condition {
@@ -193,13 +233,21 @@ data "aws_iam_policy_document" "idle_destroy_permissions" {
     }
   }
 
+  # EKS resource names/ARNs are deterministic (we choose them), unlike
+  # EC2's auto-generated IDs — so Create and Delete can share one
+  # ARN-scoped statement instead of needing the tag-condition split
+  # EC2 needed above.
   statement {
-    sid    = "EKSTeardown"
+    sid    = "EKSLifecycle"
     effect = "Allow"
     actions = [
-      "eks:DeleteNodegroup",
+      "eks:CreateCluster",
       "eks:DeleteCluster",
+      "eks:CreateNodegroup",
+      "eks:DeleteNodegroup",
+      "eks:CreateAddon",
       "eks:DeleteAddon",
+      "eks:CreateAccessEntry",
       "eks:DeleteAccessEntry",
       "eks:TagResource",
       "eks:UntagResource",
@@ -275,8 +323,8 @@ data "aws_iam_policy_document" "idle_destroy_permissions" {
   }
 }
 
-resource "aws_iam_role_policy" "idle_destroy_permissions" {
+resource "aws_iam_role_policy" "infra_lifecycle_permissions" {
   name   = "infra-lifecycle"
-  role   = aws_iam_role.github_actions_idle_destroy.id
-  policy = data.aws_iam_policy_document.idle_destroy_permissions.json
+  role   = aws_iam_role.github_actions_infra_lifecycle.id
+  policy = data.aws_iam_policy_document.infra_lifecycle_permissions.json
 }

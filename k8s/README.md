@@ -83,7 +83,7 @@ Both services run 2 replicas here on purpose — the Ingress load balances
 across both pods of whichever service you hit, which is the actual reason
 to route through a gateway instead of hitting a pod directly.
 
-`96-pr-cleanup-rbac.yaml` is harmless here but does nothing on a local
+`96-namespace-cleanup-rbac.yaml` is harmless here but does nothing on a local
 `kind` cluster — it grants a Kubernetes RBAC group permission that only
 an EKS *access entry* (an AWS-specific concept; see
 `../terraform/ephemeral/main.tf`) ever maps a real principal into. It

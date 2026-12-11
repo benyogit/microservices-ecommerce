@@ -1,0 +1,87 @@
+name: Rebuild EKS cluster
+
+# Manual only, by design: the point of idle-destroy.yml is to stop
+# paying for the cluster when nobody's using it, so nothing should
+# bring it back up on its own — that would just undo the saving on a
+# schedule. Run this yourself right before a demo/interview, from the
+# Actions tab ("Run workflow"). See terraform/README.md's "Idle-destroy"
+# section for the full picture.
+on:
+  workflow_dispatch: {}
+
+permissions:
+  id-token: write
+  contents: read
+
+env:
+  AWS_REGION: us-east-1
+  PROJECT_NAME: microservices-ecommerce
+  EKS_CLUSTER_NAME: microservices-ecommerce-dev
+
+jobs:
+  rebuild:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure AWS credentials via OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          # Same role idle-destroy.yml uses — both just run
+          # terraform apply/destroy on ephemeral/, which is the same
+          # capability either direction. See
+          # terraform/persistent/github-oidc.tf's comment on why this
+          # is a role apart from pr-cleanup.yml's.
+          role-to-assume: ${{ vars.AWS_INFRA_LIFECYCLE_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_wrapper: false
+
+      - name: Apply the cluster
+        working-directory: terraform/ephemeral
+        run: |
+          set -euo pipefail
+          account_id=$(aws sts get-caller-identity --query Account --output text)
+
+          # Deterministic, not read from persistent/'s output — see
+          # idle-destroy.yml's "Destroy the cluster" step for why.
+          cat > backend.hcl <<EOF
+          bucket         = "${PROJECT_NAME}-tf-state-${account_id}"
+          key            = "ephemeral/terraform.tfstate"
+          region         = "${AWS_REGION}"
+          dynamodb_table = "${PROJECT_NAME}-tf-lock"
+          encrypt        = true
+          EOF
+
+          terraform init -backend-config=backend.hcl
+          terraform apply -auto-approve
+
+      - name: Point kubectl at the cluster
+        run: aws eks update-kubeconfig --name "$EKS_CLUSTER_NAME" --region "$AWS_REGION"
+
+      - name: Install ingress-nginx
+        run: |
+          set -euo pipefail
+          # The AWS manifest (Service: type=LoadBalancer), not kind's —
+          # see terraform/README.md's "Nightly cycle". EKS provisions a
+          # Classic ELB for this with no extra controller needed, and
+          # that ELB is what idle-destroy.yml watches for traffic.
+          kubectl apply -f https://raw.githubusercontent.com/kubernetes/ingress-nginx/main/deploy/static/provider/aws/deploy.yaml
+          kubectl wait --namespace ingress-nginx \
+            --for=condition=ready pod \
+            --selector=app.kubernetes.io/component=controller \
+            --timeout=180s
+
+      - name: Deploy the app
+        run: kubectl apply -f k8s/
+
+      - name: Print the Ingress's public address
+        run: |
+          set -euo pipefail
+          echo "Load balancer may take a minute or two to get a hostname assigned."
+          kubectl get svc -n ingress-nginx ingress-nginx-controller \
+            -o jsonpath='{.status.loadBalancer.ingress[0].hostname}'
+          echo
