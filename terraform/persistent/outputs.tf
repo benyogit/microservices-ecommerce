@@ -15,6 +15,11 @@ output "ecr_repository_urls" {
   value       = { for name, repo in aws_ecr_repository.service : name => repo.repository_url }
 }
 
+output "catalogue_media_bucket" {
+  description = "Must match STORAGE_BUCKET in k8s/30-catalogue-service.yaml and k8s/base/catalogue-service.yaml exactly — nothing wires this automatically today."
+  value       = aws_s3_bucket.catalogue_media.bucket
+}
+
 output "github_actions_pr_cleanup_role_arn" {
   description = "Set this as the AWS_OIDC_ROLE_ARN repository variable in GitHub Actions (Settings > Secrets and variables > Actions > Variables) — .github/workflows/pr-cleanup.yml reads it from there."
   value       = aws_iam_role.github_actions_pr_cleanup.arn

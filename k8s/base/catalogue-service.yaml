@@ -14,7 +14,9 @@ data:
   KAFKA_CLIENT_ID: catalogue-service
   PRODUCT_TOPIC: catalogue.product
   CATEGORY_TOPIC: catalogue.category
-  STORAGE_BUCKET: catalogue-media
+  # Must match terraform/persistent/media-bucket.tf's bucket name
+  # exactly — see its `catalogue_media_bucket` output.
+  STORAGE_BUCKET: microservices-ecommerce-catalogue-media
   AWS_REGION: us-east-1
 ---
 apiVersion: v1

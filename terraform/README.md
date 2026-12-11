@@ -5,11 +5,12 @@ EKS. Split into two Terraform roots with different lifecycles, because
 they're meant to be destroyed on different schedules:
 
 - **`persistent/`** — the Terraform state backend (S3 bucket + DynamoDB
-  lock table), the ECR repositories, and an AWS IAM OIDC provider + role
-  that lets GitHub Actions authenticate to AWS without a stored
-  credential. Applied once, rarely touched again. Every state/ECR
-  resource here has `lifecycle { prevent_destroy = true }` as a guard
-  against ever running `terraform destroy` against this root by habit.
+  lock table), the ECR repositories, the S3 bucket catalogue-service
+  stores product images in, and an AWS IAM OIDC provider + roles that
+  let GitHub Actions authenticate to AWS without a stored credential.
+  Applied once, rarely touched again. Every state/ECR/media resource
+  here has `lifecycle { prevent_destroy = true }` as a guard against
+  ever running `terraform destroy` against this root by habit.
 - **`ephemeral/`** — the VPC, EKS cluster, and node group. Meant to be
   destroyed every night and rebuilt every morning: an idle EKS control
   plane costs money every hour it exists regardless of whether anything
@@ -167,6 +168,34 @@ test with in the sandbox this was written in (see commit history for
 the specifics). Treat the first live run of either workflow as a test
 and watch it; the IAM policy is a reasonable-effort reconstruction of
 what apply/destroy needs, not something verified end-to-end.
+
+## Product media (S3)
+
+`persistent/media-bucket.tf` creates the bucket catalogue-service
+stores product images in (`services/catalogue-service/infra/storage/s3-media-storage.ts`)
+— named `${project_name}-catalogue-media`, in `persistent/` rather than
+`ephemeral/` because images need to outlive every nightly/idle destroy
+of the EKS cluster, same reasoning as the state bucket and ECR repos.
+
+Unlike the state bucket, this one allows public `s3:GetObject` by
+policy — `getPublicUrl()` builds a direct, unsigned URL to each
+object, so the bucket needs to actually serve those reads. Uploads
+still go only through a presigned PUT URL (`getUploadUrl()`); nothing
+here lets an anonymous caller write to or list the bucket.
+
+The bucket name is **not** wired to `k8s/30-catalogue-service.yaml`/
+`k8s/base/catalogue-service.yaml`'s `STORAGE_BUCKET` automatically —
+they're kept in sync by hand (both currently set to
+`microservices-ecommerce-catalogue-media`, matching this file's
+`bucket` argument). Change one, change the other; `terraform output
+catalogue_media_bucket` from `persistent/` is the source of truth.
+
+Catalogue-service still authenticates to this bucket with the same
+static placeholder credentials it uses locally
+(`k8s/30-catalogue-service.yaml`'s `catalogue-service-secrets` Secret)
+— real IRSA-based access (letting the pod assume a role scoped to just
+this bucket, no static credential at all) is the IRSA item already
+listed below, now with a concrete bucket ARN to scope it to.
 
 ## Why this instance type / node count
 
