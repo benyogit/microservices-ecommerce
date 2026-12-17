@@ -9,6 +9,8 @@ publishing, no version bumps for local code.
 
 - [`catalogue-service`](catalogue-service/README.md) — products and categories
 - [`cart-service`](cart-service/README.md) — per-user shopping carts (Redis)
+- [`chatbot-service`](chatbot-service/README.md) — storefront shopping
+  assistant (Claude + tool use over catalogue-service's API)
 
 ## Shared packages
 
@@ -28,14 +30,21 @@ docker compose up
 ```
 
 `docker compose up` brings up the whole stack — Mongo, Kafka, Redis,
-`catalogue-service`, and `cart-service` — wired together, with hot reload
-on both services' own code. `packages/event-bus` is baked into each
-image at build time rather than bind-mounted, since it's meant to change
-rarely — editing it needs `docker compose build <service>`, not just a
-save (or `npm run build --workspace=packages/event-bus` plus a restart,
-for non-Docker local dev). See each service's README for its own env
-vars and API, and `packages/event-bus`'s README for more on that
+`catalogue-service`, `cart-service`, and `chatbot-service` — wired
+together, with hot reload on each service's own code. `packages/event-bus`
+is baked into the catalogue-service/cart-service images at build time
+rather than bind-mounted, since it's meant to change rarely — editing it
+needs `docker compose build <service>`, not just a save (or `npm run
+build --workspace=packages/event-bus` plus a restart, for non-Docker
+local dev). `chatbot-service` doesn't use it at all (it publishes no
+events) — see its own README for why. See each service's README for its
+own env vars and API, and `packages/event-bus`'s README for more on that
 tradeoff.
+
+`chatbot-service` additionally needs a real `ANTHROPIC_API_KEY`
+exported in your shell before `docker compose up` — there's no local/
+offline mock for it, unlike the fake S3 credentials catalogue-service
+uses.
 
 Both services pick their message broker via `EVENT_BUS` (`kafka` by
 default, or `rabbitmq`) without any code change — see

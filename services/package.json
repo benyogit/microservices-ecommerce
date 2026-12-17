@@ -4,6 +4,7 @@
   "workspaces": [
     "catalogue-service",
     "cart-service",
+    "chatbot-service",
     "packages/*"
   ]
 }

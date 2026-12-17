@@ -1,0 +1,77 @@
+openapi: 3.0.3
+info:
+  title: Chatbot Service API
+  description: >
+    A storefront shopping assistant. Answers product questions and searches
+    the catalogue via catalogue-service's existing HTTP API — read-only: it
+    cannot add to a cart, place an order, or change anything. Conversation
+    history is kept in Redis per sessionId and expires after a period of
+    inactivity (see CHAT_SESSION_TTL_SECONDS).
+  version: 1.0.0
+servers:
+  - url: http://localhost:3002
+    description: Local development
+
+paths:
+  /chat:
+    post:
+      operationId: sendChatMessage
+      summary: Send a message and get the assistant's reply
+      description: >
+        sessionId is chosen by the caller (e.g. a UUID the storefront keeps
+        in localStorage) and scopes the conversation history — a new
+        sessionId starts a fresh conversation.
+      tags: [Chat]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ChatRequest'
+      responses:
+        '200':
+          description: The assistant's reply
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ChatResponse'
+        '400':
+          description: Invalid request body
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ValidationError'
+
+components:
+  schemas:
+    ChatRequest:
+      type: object
+      required: [sessionId, message]
+      properties:
+        sessionId:
+          type: string
+          pattern: '^[A-Za-z0-9_-]+$'
+          maxLength: 128
+        message:
+          type: string
+          minLength: 1
+          maxLength: 2000
+
+    ChatResponse:
+      type: object
+      required: [sessionId, reply]
+      properties:
+        sessionId:
+          type: string
+        reply:
+          type: string
+
+    ValidationError:
+      type: object
+      required: [error, details]
+      properties:
+        error:
+          type: string
+        details:
+          type: object
+          description: Zod's flattened error shape (fieldErrors / formErrors).

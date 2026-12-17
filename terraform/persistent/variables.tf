@@ -13,7 +13,7 @@ variable "project_name" {
 variable "service_names" {
   description = "One ECR repository is created per entry — the services whose images get pushed from CI/local builds."
   type        = list(string)
-  default     = ["catalogue-service", "cart-service"]
+  default     = ["catalogue-service", "cart-service", "chatbot-service"]
 }
 
 variable "environment" {

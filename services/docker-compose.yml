@@ -59,6 +59,29 @@ services:
       - kafka
       - catalogue-service
 
+  chatbot-service:
+    build:
+      context: .
+      dockerfile: chatbot-service/Dockerfile
+      target: development
+    ports:
+      - '3002:3002'
+    environment:
+      PORT: 3002
+      REDIS_URL: redis://redis:6379
+      CATALOGUE_SERVICE_URL: http://catalogue-service:3000
+      # No local/fake fallback exists for this one — the Anthropic API
+      # has no offline mock, unlike S3/RabbitMQ above. Export it in your
+      # shell before `docker compose up` (see chatbot-service/README.md);
+      # it's intentionally not given a value here.
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY}
+    volumes:
+      - ./chatbot-service:/app/chatbot-service
+      - chatbot-service-node-modules:/app/chatbot-service/node_modules
+    depends_on:
+      - redis
+      - catalogue-service
+
   mongo:
     image: mongo:7
     ports:
@@ -121,3 +144,4 @@ volumes:
   rabbitmq-data:
   catalogue-service-node-modules:
   cart-service-node-modules:
+  chatbot-service-node-modules:
