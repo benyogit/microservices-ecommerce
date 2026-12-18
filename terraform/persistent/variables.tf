@@ -29,7 +29,7 @@ variable "github_repository" {
 }
 
 variable "github_default_branch" {
-  description = "Scopes the idle-destroy CI role's trust policy — scheduled (cron) workflow runs present an OIDC `sub` claim tied to this branch, not to a PR."
+  description = "Scopes the infra-lifecycle CI role's trust policy — a workflow_dispatch run (rebuild-cluster.yml) against this branch presents an OIDC `sub` claim tied to it, not to a PR."
   type        = string
   default     = "main"
 }

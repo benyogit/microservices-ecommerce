@@ -26,6 +26,6 @@ output "github_actions_pr_cleanup_role_arn" {
 }
 
 output "github_actions_infra_lifecycle_role_arn" {
-  description = "Set this as the AWS_INFRA_LIFECYCLE_ROLE_ARN repository variable in GitHub Actions — both .github/workflows/idle-destroy.yml and rebuild-cluster.yml read it from there."
+  description = "Set this as the AWS_INFRA_LIFECYCLE_ROLE_ARN repository variable in GitHub Actions — .github/workflows/rebuild-cluster.yml reads it from there."
   value       = aws_iam_role.github_actions_infra_lifecycle.arn
 }

@@ -2,22 +2,24 @@
 # (terraform/ephemeral/main.tf's `access_entries`, trust policies in
 # terraform/persistent/github-oidc.tf) exactly one real permission:
 # delete Namespace objects. Shared by two different jobs —
-# pr-cleanup.yml deletes one PR's namespace; idle-destroy.yml/
-# rebuild-cluster.yml delete the `ingress-nginx` namespace to
+# pr-cleanup.yml deletes one PR's namespace; the infra-lifecycle role's
+# grant currently has no workflow using it (there was one,
+# idle-destroy.yml, which deleted the `ingress-nginx` namespace to
 # deprovision its load balancer before tearing down the cluster
-# itself — because the permission needed is identical in both cases.
+# itself; it's been removed) but is kept for a possible future manual
+# destroy-via-Actions workflow, which would need the identical
+# permission.
 #
 # That's broader than "only these specific namespaces" at the
 # Kubernetes API level — RBAC can't express a name pattern, only a
 # resource type — so the actual scoping happens one layer up: each IAM
 # role can only be assumed by this repo's own workflows (pull_request
-# for one, main-branch schedule/dispatch for the other), and neither
-# workflow ever passes an arbitrary namespace name — see
-# .github/workflows/pr-cleanup.yml, idle-destroy.yml and
-# rebuild-cluster.yml for exactly what each one deletes. Worth
-# tightening (e.g. an admission policy restricting the verb to a
-# specific allow-list of names) before binding this ClusterRole to any
-# less tightly-scoped principal.
+# for one, main-branch workflow_dispatch for the other), and neither
+# ever passes an arbitrary namespace name — see
+# .github/workflows/pr-cleanup.yml and rebuild-cluster.yml for exactly
+# what each one does. Worth tightening (e.g. an admission policy
+# restricting the verb to a specific allow-list of names) before
+# binding this ClusterRole to any less tightly-scoped principal.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:

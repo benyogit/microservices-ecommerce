@@ -51,9 +51,8 @@ cd ../
 This only needs to run again if `persistent/` is ever destroyed and
 recreated (which should essentially never happen).
 
-Finally, set the GitHub Actions repository variables the three
-workflows need (Settings > Secrets and variables > Actions >
-Variables):
+Finally, set the GitHub Actions repository variables the two workflows
+need (Settings > Secrets and variables > Actions > Variables):
 
 ```sh
 terraform -chdir=persistent output -raw github_actions_pr_cleanup_role_arn
@@ -65,8 +64,10 @@ terraform -chdir=persistent output -raw github_actions_infra_lifecycle_role_arn
 
 ## Bringing it up and down
 
-Normally this is two button-presses, not commands — see "Rebuild" and
-"Idle-destroy" below. The manual sequence they each automate:
+Bringing it up is a button-press — see "Rebuild" below, which
+automates everything here except the last two lines. Tearing it down
+is still a manual command; nothing here does that automatically. The
+full sequence:
 
 ```sh
 cd ephemeral
@@ -80,8 +81,7 @@ aws eks update-kubeconfig --name microservices-ecommerce-dev --region us-east-1
 # install ingress-nginx — the AWS manifest (Service: type=LoadBalancer),
 # not kind's from ../../k8s/README.md step 2. EKS provisions a Classic
 # ELB for this automatically with no extra setup (AWS Load Balancer
-# Controller not installed/needed for this), and that ELB is also what
-# idle-destroy.yml watches for traffic — see "Idle-destroy" below.
+# Controller not installed/needed for this).
 kubectl apply -f https://raw.githubusercontent.com/kubernetes/ingress-nginx/main/deploy/static/provider/aws/deploy.yaml
 kubectl wait --namespace ingress-nginx \
   --for=condition=ready pod \
@@ -96,10 +96,15 @@ kubectl apply -f ../../k8s/
 # or tracks; destroying the VPC/cluster out from under it instead of
 # letting the in-cluster controller deprovision it first leaves that
 # load balancer orphaned, billing forever with nothing in any Terraform
-# state to show for it — exactly the cost all of this exists to avoid.
+# state to show for it.
 kubectl delete namespace ingress-nginx --wait --timeout=120s
 terraform destroy
 ```
+
+Nothing watches for idle time or tears this down on its own (that
+existed briefly as a scheduled `idle-destroy.yml` workflow and was
+removed — see "What's deliberately not here yet") — remember to run
+the "down" half yourself when you're done with it.
 
 ## Rebuild
 
@@ -109,10 +114,16 @@ cluster (a demo, an interview). Runs the full "up" sequence above:
 `terraform apply`, install ingress-nginx, `kubectl apply -f k8s/`, and
 prints the Ingress's hostname at the end.
 
-Deliberately **not** on a schedule: idle-destroy exists to stop paying
-for the cluster when nobody's using it, so an automatic rebuild would
-just undo that saving on a timer, bringing the cluster up for hours
-nobody looks at. You decide when it's worth paying for.
+Deliberately manual: nothing here guesses when the cluster is worth
+paying for, in either direction — you decide when to bring it up, and
+you decide when to tear it down.
+
+**Disclosed limitation**: this hasn't been exercised against a real
+`terraform apply` run — no Terraform CLI was available to test with in
+the sandbox this was written in (see commit history for the
+specifics). Treat the first live run as a test and watch it; the IAM
+policy is a reasonable-effort reconstruction of what apply needs, not
+something verified end-to-end.
 
 ## Feature environments
 
@@ -125,57 +136,13 @@ cluster's `access_entries` (`ephemeral/main.tf`) and the IAM role from
 on merge/close — nothing else in this Terraform is specific to that
 feature; it's the same cluster either way.
 
-## Idle-destroy
-
-`.github/workflows/idle-destroy.yml` runs hourly and tears the cluster
-down itself once there's been genuinely no traffic for a while — for
-whenever the app just isn't being used (a demo you forgot to tear
-down, a quiet weekend), not only overnight.
-
-What it checks: the Ingress's Classic ELB's `RequestCount` in
-CloudWatch (`AWS/ELB` namespace), summed over a trailing window
-(`IDLE_WINDOW_HOURS`, default 3h). Zero requests in that window
-(`IDLE_REQUEST_THRESHOLD`, default 0) → delete `ingress-nginx` (so its
-load balancer is deprovisioned properly — same ordering reason as
-"Bringing it up and down" above) → `terraform destroy`. No signal at
-all (no load balancer found, e.g. ingress-nginx was never installed)
-is treated as "can't tell," not as "idle" — it skips rather than
-guessing.
-
-It authenticates via its own IAM role (`persistent/github-oidc.tf`'s
-`github_actions_infra_lifecycle` — shared with rebuild-cluster.yml,
-since apply and destroy need the identical permission set), separate
-from the PR-cleanup role, because its job is categorically bigger:
-deleting one PR's namespace vs. creating/destroying the entire VPC/EKS
-cluster. That role's trust policy is scoped to this repo's own
-workflow runs on `main` specifically — nothing else can assume it. Its
-permission policy, by contrast, is genuinely broad within EC2/EKS/IAM
-(tag-scoped to this project's resources where AWS supports that),
-because that's what actually creating/destroying a VPC and EKS cluster
-requires — no more than whoever's been running `terraform
-apply`/`destroy` by hand already has, just on a timer now instead of a
-person.
-
-**This destroys; it does not rebuild.** Once CloudWatch has no load
-balancer left to measure, there's no signal to detect "activity"
-returning — bringing the cluster back up is the manual
-`rebuild-cluster.yml` trigger above, by design (see "Rebuild" for why
-this isn't also on a schedule).
-
-**Disclosed limitation**: this hasn't been exercised against a real
-`terraform apply`/`destroy` run — no Terraform CLI was available to
-test with in the sandbox this was written in (see commit history for
-the specifics). Treat the first live run of either workflow as a test
-and watch it; the IAM policy is a reasonable-effort reconstruction of
-what apply/destroy needs, not something verified end-to-end.
-
 ## Product media (S3)
 
 `persistent/media-bucket.tf` creates the bucket catalogue-service
 stores product images in (`services/catalogue-service/infra/storage/s3-media-storage.ts`)
 — named `${project_name}-catalogue-media`, in `persistent/` rather than
-`ephemeral/` because images need to outlive every nightly/idle destroy
-of the EKS cluster, same reasoning as the state bucket and ECR repos.
+`ephemeral/` because images need to outlive every destroy of the EKS
+cluster, same reasoning as the state bucket and ECR repos.
 
 Unlike the state bucket, this one allows public `s3:GetObject` by
 policy — `getPublicUrl()` builds a direct, unsigned URL to each
@@ -212,8 +179,11 @@ only exists for a working day. Bump `node_instance_type`/`node_desired_size`
   `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY` env vars it uses today) —
   `ephemeral/outputs.tf` exposes `oidc_provider_arn` and
   `cluster_oidc_issuer_url` for exactly this, but no role is defined yet.
-- **Scheduled apply** — rebuild is deliberately manual-only; see
-  "Rebuild" above for why.
+- **Automated apply or destroy on any schedule** — both are
+  deliberately manual-only now; see "Bringing it up and down" and
+  "Rebuild" above for why. A scheduled destroy (`idle-destroy.yml`,
+  checking the Ingress's load balancer traffic via CloudWatch) existed
+  briefly and was removed.
 - **A tighter `cluster_endpoint_public_access_cidrs`** — wide open by
   default, which is a reasonable tradeoff for a cluster that's only ever
   up for a few hours at a time, not for anything longer-lived.

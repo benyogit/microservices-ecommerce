@@ -70,33 +70,33 @@ resource "aws_iam_role_policy" "pr_cleanup_permissions" {
   policy = data.aws_iam_policy_document.pr_cleanup_permissions.json
 }
 
-# --- Infra lifecycle: a second, separate role shared by the two
-# workflows that run `terraform apply`/`destroy` on ephemeral/ —
-# idle-destroy.yml (scheduled) and rebuild-cluster.yml (manual,
-# workflow_dispatch). Kept apart from the PR-cleanup role above because
-# its job is categorically different — "can delete one Kubernetes
-# Namespace object" vs. "can create/destroy the entire VPC and EKS
-# cluster." Mixing them would mean every PR-close event runs with
-# infra-admin-grade permissions it never needs. One role covers both
-# workflows rather than two near-identical ones because both present
-# the same OIDC `sub` claim (tied to the `main` branch ref, whether the
-# run was triggered by `schedule` or `workflow_dispatch`) and need the
-# identical permission set — apply and destroy are the same
-# capability in IAM's eyes.
+# --- Infra lifecycle: a second, separate role for rebuild-cluster.yml
+# (workflow_dispatch), which runs `terraform apply` on ephemeral/.
+# Kept apart from the PR-cleanup role above because its job is
+# categorically different — "can delete one Kubernetes Namespace
+# object" vs. "can create/destroy the entire VPC and EKS cluster."
+# Mixing them would mean every PR-close event runs with
+# infra-admin-grade permissions it never needs.
 #
-# The permission policy below is broad within EC2/EKS/IAM — genuinely
-# as broad as `terraform apply`/`destroy` on ephemeral/ needs, which is
-# no more than whoever has been running those commands by hand already
-# has. The actual safety boundary is the trust policy: only a run of
-# this one repo's own workflows, on `main`, can assume it — not a PR,
-# not a fork, not any other branch or workflow.
+# The permission policy below includes both create and delete actions
+# — rebuild-cluster.yml only ever applies, but a destroy capability is
+# kept here too in case a manual destroy-via-Actions workflow is added
+# later (there was one, idle-destroy.yml, triggered on a schedule; it
+# was removed, but the permissions a manual equivalent would need are
+# the same as apply's, so there's nothing to add back if that happens
+# — just a new workflow file). The permission policy is broad within
+# EC2/EKS/IAM — genuinely as broad as `terraform apply`/`destroy` on
+# ephemeral/ needs, which is no more than whoever has been running
+# those commands by hand already has. The actual safety boundary is
+# the trust policy: only a run of this one repo's own workflows, on
+# `main`, can assume it — not a PR, not a fork, not any other branch
+# or workflow.
 #
 # Disclosed limitation: this hasn't been exercised against a real
 # `terraform apply`/`destroy` run (no Terraform CLI available in the
 # sandbox this was written in — see the repo's commit history). Treat
-# the first live run of either workflow as a test: watch it, and
-# expect to iterate on this policy if it hits an AccessDenied partway
-# through.
+# the first live run as a test: watch it, and expect to iterate on
+# this policy if it hits an AccessDenied partway through.
 data "aws_iam_policy_document" "github_actions_infra_lifecycle_trust" {
   statement {
     effect  = "Allow"
@@ -113,12 +113,11 @@ data "aws_iam_policy_document" "github_actions_infra_lifecycle_trust" {
       values   = ["sts.amazonaws.com"]
     }
 
-    # Both a `schedule`-triggered run and a `workflow_dispatch` run
-    # against the `main` branch present this same ref-based `sub`
-    # claim — see github_actions_trust above for the PR-triggered
-    # contrast. Dispatching this workflow from any other branch
-    # presents a different `sub` and simply fails to assume the role;
-    # nothing in the workflow itself needs to enforce that.
+    # A `workflow_dispatch` run against the `main` branch presents a
+    # ref-based `sub` claim — see github_actions_trust above for the
+    # PR-triggered contrast. Dispatching this workflow from any other
+    # branch presents a different `sub` and simply fails to assume the
+    # role; nothing in the workflow itself needs to enforce that.
     condition {
       test     = "StringEquals"
       variable = "token.actions.githubusercontent.com:sub"
@@ -133,35 +132,20 @@ resource "aws_iam_role" "github_actions_infra_lifecycle" {
 }
 
 data "aws_iam_policy_document" "infra_lifecycle_permissions" {
-  # Reading the activity signal: the Ingress's load balancer and its
-  # CloudWatch RequestCount. All read-only; none of these AWS actions
-  # support resource-level restriction, hence Resource = "*" throughout
-  # this statement specifically.
-  statement {
-    sid    = "ReadActivitySignal"
-    effect = "Allow"
-    actions = [
-      "cloudwatch:GetMetricData",
-      "cloudwatch:ListMetrics",
-      "tag:GetResources",
-      "elasticloadbalancing:DescribeLoadBalancers",
-      "elasticloadbalancing:DescribeTags",
-      "eks:DescribeCluster",
-      "eks:ListNodegroups",
-      "eks:DescribeNodegroup",
-    ]
-    resources = ["*"]
-  }
-
   # terraform apply/destroy on ephemeral/'s VPC + EKS cluster + managed
-  # node group. EC2/EKS describe/list calls don't support
-  # resource-level permissions at all, so those stay Resource = "*".
+  # node group, plus what `aws eks update-kubeconfig` in
+  # rebuild-cluster.yml needs (eks:DescribeCluster). EC2/EKS
+  # describe/list calls don't support resource-level permissions at
+  # all, so those stay Resource = "*".
   statement {
     sid    = "EC2AndEKSLifecycleReadOnly"
     effect = "Allow"
     actions = [
       "ec2:Describe*",
+      "eks:DescribeCluster",
       "eks:ListClusters",
+      "eks:ListNodegroups",
+      "eks:DescribeNodegroup",
       "eks:ListAddons",
       "eks:DescribeAddon",
       "eks:ListAccessEntries",

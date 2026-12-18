@@ -102,9 +102,13 @@ module "eks" {
   # AWS-managed policy attached, since the actual permission (delete
   # Namespace objects, nothing else) is granted by a ClusterRoleBinding
   # to this group name. See ../../k8s/96-namespace-cleanup-rbac.yaml.
-  # infra-lifecycle needs this too: idle-destroy.yml/rebuild-cluster.yml
-  # delete the `ingress-nginx` namespace themselves (to deprovision its
-  # load balancer properly) before touching any AWS-level resource.
+  # github_actions_infra_lifecycle's entry has no current consumer —
+  # rebuild-cluster.yml never deletes anything — but is kept for the
+  # same reason its IAM role keeps destroy permissions (see
+  # persistent/github-oidc.tf): a manual destroy-via-Actions workflow
+  # would need to delete the `ingress-nginx` namespace itself first
+  # (to deprovision its load balancer properly) before touching any
+  # AWS-level resource, same as the removed idle-destroy.yml did.
   access_entries = {
     github_actions_pr_cleanup = {
       principal_arn     = data.aws_iam_role.github_actions_pr_cleanup.arn
