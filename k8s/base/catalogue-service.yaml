@@ -37,15 +37,23 @@ metadata:
   name: catalogue-service
   labels:
     app: catalogue-service
+    version: v1
 spec:
   replicas: 2
+  # version: v1 is harmless/unused here for k8s/overlays/feature/ (no
+  # Istio DestinationRule exists in a PR's namespace to act on it) but
+  # required for k8s/overlays/dev/ on the real EKS cluster, where it
+  # distinguishes this Deployment's pods from catalogue-service-v2's —
+  # see k8s/30-catalogue-service.yaml's comment, which this mirrors.
   selector:
     matchLabels:
       app: catalogue-service
+      version: v1
   template:
     metadata:
       labels:
         app: catalogue-service
+        version: v1
     spec:
       containers:
         - name: catalogue-service

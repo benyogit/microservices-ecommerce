@@ -282,6 +282,34 @@ data "aws_iam_policy_document" "infra_lifecycle_permissions" {
     ]
   }
 
+  # rebuild-cluster.yml builds and pushes catalogue-service/cart-service/
+  # chatbot-service images before deploying them (see its "Build and
+  # push images" step) — GetAuthorizationToken doesn't support
+  # resource-level scoping (it's how you authenticate to ECR at all,
+  # before any specific repository is in play), but the actual push
+  # actions are scoped to exactly the three repos persistent/ creates.
+  statement {
+    sid       = "ECRAuth"
+    effect    = "Allow"
+    actions   = ["ecr:GetAuthorizationToken"]
+    resources = ["*"]
+  }
+
+  statement {
+    sid    = "ECRPush"
+    effect = "Allow"
+    actions = [
+      "ecr:BatchCheckLayerAvailability",
+      "ecr:GetDownloadUrlForLayer",
+      "ecr:PutImage",
+      "ecr:InitiateLayerUpload",
+      "ecr:UploadLayerPart",
+      "ecr:CompleteLayerUpload",
+      "ecr:BatchGetImage",
+    ]
+    resources = [for repo in aws_ecr_repository.service : repo.arn]
+  }
+
   # The S3/DynamoDB state backend itself — same access any Terraform
   # operator needs against this bucket/table, scoped to the one state
   # key ephemeral/ uses.

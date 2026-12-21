@@ -1,0 +1,15 @@
+# Only the image needs patching here — unlike overlays/feature/, this
+# deployment lives in the same `catalogue` namespace as Mongo/Kafka/
+# Redis themselves, so base/catalogue-service.yaml's ConfigMap values
+# (mongodb://mongo:27017 etc.) are already correct as-is.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: catalogue-service
+spec:
+  template:
+    spec:
+      containers:
+        - name: catalogue-service
+          image: __IMAGE_CATALOGUE__
+          imagePullPolicy: IfNotPresent

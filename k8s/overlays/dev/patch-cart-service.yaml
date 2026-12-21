@@ -1,0 +1,11 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cart-service
+spec:
+  template:
+    spec:
+      containers:
+        - name: cart-service
+          image: __IMAGE_CART__
+          imagePullPolicy: IfNotPresent

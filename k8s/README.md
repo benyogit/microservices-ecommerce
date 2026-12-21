@@ -203,14 +203,15 @@ starts returning `429`.
 
 ## Canary rollout
 
-`k8s/istio/catalogue-canary.yaml` splits calls *from cart-service and
-chatbot-service to catalogue-service* 90/10 between the `v1` and `v2`
-Deployments (`k8s/istio/catalogue-canary.yaml`'s `VirtualService`) —
-this is east-west traffic, invisible from outside the cluster; Kong
-and the curl commands above always just hit "catalogue-service" either
-way. Watch it happen by checking which pod handled a request — e.g.
-add a temporary log line distinguishing v1/v2, or scale `v1` to 0
-replicas and watch every call start landing on `v2`.
+`k8s/istio/catalogue-traffic-policy.yaml`'s `VirtualService` splits
+calls *from cart-service and chatbot-service to catalogue-service*
+90/10 between the `v1` and `v2` Deployments (`k8s/30-catalogue-service.yaml`
+and `k8s/istio/catalogue-service-v2.yaml`) — this is east-west traffic,
+invisible from outside the cluster; Kong and the curl commands above
+always just hit "catalogue-service" either way. Watch it happen by
+checking which pod handled a request — e.g. add a temporary log line
+distinguishing v1/v2, or scale `v1` to 0 replicas and watch every call
+start landing on `v2`.
 
 To shift more traffic to `v2`: edit the `weight` values in that
 `VirtualService` and `kubectl apply` it again — no redeploy of either
@@ -261,12 +262,15 @@ rather than new ones, and deleted automatically when the PR closes. Not
 applicable to this local `kind` setup, which already throws the whole
 cluster away between demos.
 
-## Not yet ported to EKS
+## Also on EKS
 
-Kong and Istio exist only in this local `kind` setup — the real EKS
-cluster (`../terraform/`, `rebuild-cluster.yml`) still installs plain
-ingress-nginx with no auth/rate-limiting/mesh at all. Porting this over
-means: swapping ingress-nginx's install step for Kong's (same Helm
-chart, an AWS-appropriate Service type), installing Istio the same way,
-and deciding how `k8s/kong/`'s demo JWT secret becomes something real
-before anything but a demo runs there.
+Kong and Istio are ported to the real EKS cluster too — same Helm
+charts, same manifests under `k8s/kong/`/`k8s/istio/` — see
+`../terraform/README.md`'s "Gateway and mesh" section. The one thing
+that's EKS-specific rather than shared: `k8s/eks/` holds the pieces
+`kind` doesn't need at all (a `StorageClass`, since `kind` ships its
+own default one and EKS doesn't) or needs a different version of
+(`catalogue-service-v2.yaml`, which takes a real ECR image reference
+instead of this folder's hardcoded `:local`). `k8s/kong/`'s demo JWT
+secret is still exactly that — a demo stand-in — on EKS too; nothing
+about porting it over made it a real identity provider.

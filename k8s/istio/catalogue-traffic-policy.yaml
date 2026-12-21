@@ -1,0 +1,67 @@
+# Environment-agnostic — no image reference, applies identically on
+# kind and EKS. Demonstrates weighted canary routing for east-west
+# traffic: the internal calls cart-service and chatbot-service make to
+# catalogue-service, not the external Kong-fronted path (Kong doesn't
+# know or care that there are two subsets back here; it just hits the
+# catalogue-service Service like always).
+#
+# Requires catalogue-service-v2 to exist with a `version: v2` label —
+# kind: catalogue-service-v2.yaml (this folder); EKS:
+# ../eks/catalogue-service-v2.yaml.
+#
+# Defines v1/v2 as named subsets of the one catalogue-service Service
+# (both k8s/30-catalogue-service.yaml and k8s/base/catalogue-service.yaml's
+# selector match both, by `app` alone) — the VirtualService below is
+# what actually splits traffic between them; this DestinationRule just
+# tells Istio how to recognize each subset and sets a shared traffic
+# policy for calls to either.
+apiVersion: networking.istio.io/v1beta1
+kind: DestinationRule
+metadata:
+  name: catalogue-service
+  namespace: catalogue
+spec:
+  host: catalogue-service
+  trafficPolicy:
+    # Circuit breaking: if catalogue-service starts erroring, stop
+    # sending it traffic for a while instead of letting cart-service/
+    # chatbot-service keep hammering a struggling pod.
+    outlierDetection:
+      consecutive5xxErrors: 3
+      interval: 10s
+      baseEjectionTime: 30s
+      maxEjectionPercent: 100
+  subsets:
+    - name: v1
+      labels:
+        version: v1
+    - name: v2
+      labels:
+        version: v2
+---
+# 90/10 split: 90% of calls from cart-service/chatbot-service to
+# catalogue-service land on v1, 10% on v2. Change the weights to shift
+# traffic gradually — e.g. 50/50, then 0/100 once v2's proven out, then
+# delete the v1 Deployment and this subset split entirely.
+apiVersion: networking.istio.io/v1beta1
+kind: VirtualService
+metadata:
+  name: catalogue-service
+  namespace: catalogue
+spec:
+  hosts:
+    - catalogue-service
+  http:
+    - route:
+        - destination:
+            host: catalogue-service
+            subset: v1
+          weight: 90
+        - destination:
+            host: catalogue-service
+            subset: v2
+          weight: 10
+      retries:
+        attempts: 3
+        perTryTimeout: 2s
+        retryOn: 5xx,reset,connect-failure

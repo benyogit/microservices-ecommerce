@@ -63,6 +63,31 @@ module "vpc" {
   tags = local.tags
 }
 
+# EKS doesn't ship a default StorageClass the way kind does — Mongo/
+# Kafka/Redis's PersistentVolumeClaims (k8s/10-mongo.yaml etc.) need
+# the EBS CSI driver installed before they can bind to anything, which
+# in turn needs its own IRSA role (it calls the EC2 volume APIs on the
+# cluster's behalf). Using the official submodule rather than
+# hand-writing this trust policy — it's exactly the kind of
+# well-documented, standard IRSA setup it exists for.
+module "ebs_csi_irsa" {
+  source  = "terraform-aws-modules/eks/aws//modules/iam-role-for-service-accounts-eks"
+  version = "~> 21.0"
+
+  role_name = "${local.cluster_name}-ebs-csi"
+
+  attach_ebs_csi_policy = true
+
+  oidc_providers = {
+    main = {
+      provider_arn               = module.eks.oidc_provider_arn
+      namespace_service_accounts = ["kube-system:ebs-csi-controller-sa"]
+    }
+  }
+
+  tags = local.tags
+}
+
 module "eks" {
   source  = "terraform-aws-modules/eks/aws"
   version = "~> 21.0"
@@ -106,9 +131,10 @@ module "eks" {
   # rebuild-cluster.yml never deletes anything — but is kept for the
   # same reason its IAM role keeps destroy permissions (see
   # persistent/github-oidc.tf): a manual destroy-via-Actions workflow
-  # would need to delete the `ingress-nginx` namespace itself first
-  # (to deprovision its load balancer properly) before touching any
-  # AWS-level resource, same as the removed idle-destroy.yml did.
+  # would need to delete the `kong` namespace itself first (to
+  # deprovision its load balancer properly) before touching any
+  # AWS-level resource, same as the removed idle-destroy.yml did when
+  # this fronted by ingress-nginx instead of Kong.
   access_entries = {
     github_actions_pr_cleanup = {
       principal_arn     = data.aws_iam_role.github_actions_pr_cleanup.arn
@@ -121,6 +147,24 @@ module "eks" {
       type              = "STANDARD"
     }
   }
+
+  tags = local.tags
+}
+
+# Deliberately a standalone resource, not an entry in module.eks's
+# own `cluster_addons` map above: this addon's service_account_role_arn
+# needs module.ebs_csi_irsa.iam_role_arn, which itself needs
+# module.eks.oidc_provider_arn — folding it into cluster_addons would
+# make module.eks depend on its own output through ebs_csi_irsa, a
+# cycle Terraform can't resolve. As a resource outside the module, it
+# can depend on both module.eks and module.ebs_csi_irsa without either
+# of them depending on it.
+resource "aws_eks_addon" "ebs_csi" {
+  cluster_name                = module.eks.cluster_name
+  addon_name                  = "aws-ebs-csi-driver"
+  service_account_role_arn    = module.ebs_csi_irsa.iam_role_arn
+  resolve_conflicts_on_create = "OVERWRITE"
+  resolve_conflicts_on_update = "OVERWRITE"
 
   tags = local.tags
 }

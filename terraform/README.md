@@ -17,10 +17,14 @@ they're meant to be destroyed on different schedules:
   is running on it, and a NAT Gateway does too, so tearing both down
   overnight is the actual point of splitting these two roots apart.
 
-Terraform doesn't provision anything inside the cluster (ingress-nginx,
-the services themselves) — that stays `kubectl apply`, same as the local
-`kind` setup in `../k8s/`. This repo's Terraform is scoped to "does the
-AWS infrastructure exist," not "is the app running on it."
+Terraform doesn't provision anything inside the cluster (Kong, Istio,
+the services themselves) — that stays `kubectl apply`/`helm install`,
+same as the local `kind` setup in `../k8s/`. This repo's Terraform is
+scoped to "does the AWS infrastructure exist," not "is the app running
+on it" — with one exception: the EBS CSI driver (`aws_eks_addon.ebs_csi`
+in `ephemeral/main.tf`) and its IRSA role are provisioned here, because
+unlike Kong/Istio it needs an AWS-side IAM role to exist before
+anything inside the cluster can use it.
 
 ## Bootstrap (one-time)
 
@@ -74,32 +78,47 @@ cd ephemeral
 
 # up
 terraform apply
-
-# get kubectl pointed at the new cluster (also printed as an output)
 aws eks update-kubeconfig --name microservices-ecommerce-dev --region us-east-1
 
-# install ingress-nginx — the AWS manifest (Service: type=LoadBalancer),
-# not kind's from ../../k8s/README.md step 2. EKS provisions a Classic
-# ELB for this automatically with no extra setup (AWS Load Balancer
-# Controller not installed/needed for this).
-kubectl apply -f https://raw.githubusercontent.com/kubernetes/ingress-nginx/main/deploy/static/provider/aws/deploy.yaml
-kubectl wait --namespace ingress-nginx \
-  --for=condition=ready pod \
-  --selector=app.kubernetes.io/component=controller \
-  --timeout=180s
+# build + push catalogue-service/cart-service/chatbot-service images
+# to ECR (persistent/ already created the repos) — real step now,
+# see rebuild-cluster.yml's "Build and push images"; not shown in
+# full here since it needs account-id/region string-building that's
+# easier to read as a script than inline in a README
 
-# bring the app up on it
-kubectl apply -f ../../k8s/
+kubectl apply -f ../../k8s/00-namespace.yaml
+kubectl create secret generic chatbot-service-secrets -n catalogue \
+  --from-literal=ANTHROPIC_API_KEY=sk-ant-...
+kubectl apply -f ../../k8s/eks/storage-class.yaml
+kubectl apply -f ../../k8s/10-mongo.yaml -f ../../k8s/20-kafka.yaml -f ../../k8s/25-redis.yaml
 
-# down — delete ingress-nginx FIRST. Its load balancer is an AWS
+# Kong (replaces ingress-nginx) and Istio — same Helm installs as
+# ../../k8s/README.md's local steps 2-3, nothing AWS-specific about
+# either
+helm install kong kong/ingress -n kong --create-namespace --set controller.ingressClass=kong
+helm install istio-base istio/base -n istio-system --create-namespace
+helm install istiod istio/istiod -n istio-system --wait
+
+# deploy the app (image refs from the build/push step above)
+k8s/overlays/dev/render.sh "$CATALOGUE_IMAGE" "$CART_IMAGE" "$CHATBOT_IMAGE" --apply
+kubectl apply -f ../../k8s/kong/ -f ../../k8s/90-ingress.yaml -f ../../k8s/96-namespace-cleanup-rbac.yaml
+kubectl apply -f ../../k8s/istio/peer-authentication.yaml -f ../../k8s/istio/catalogue-traffic-policy.yaml
+sed "s#__IMAGE_CATALOGUE_V2__#$CATALOGUE_IMAGE#g" ../../k8s/eks/catalogue-service-v2.yaml | kubectl apply -f -
+
+# down — delete Kong's namespace FIRST. Its load balancer is an AWS
 # resource that Kubernetes provisioned, not something Terraform created
 # or tracks; destroying the VPC/cluster out from under it instead of
 # letting the in-cluster controller deprovision it first leaves that
 # load balancer orphaned, billing forever with nothing in any Terraform
 # state to show for it.
-kubectl delete namespace ingress-nginx --wait --timeout=120s
+kubectl delete namespace kong --wait --timeout=120s
 terraform destroy
 ```
+
+That's the full sequence `rebuild-cluster.yml` automates (except the
+last two "down" lines, which stay manual) — see its actual steps for
+the exact commands, including the `account_id`/`$GITHUB_SHA`-based
+image tagging this leaves abbreviated above.
 
 Nothing watches for idle time or tears this down on its own (that
 existed briefly as a scheduled `idle-destroy.yml` workflow and was
@@ -111,19 +130,33 @@ the "down" half yourself when you're done with it.
 `.github/workflows/rebuild-cluster.yml` — `workflow_dispatch` only, run
 by hand from the Actions tab right before you actually need the
 cluster (a demo, an interview). Runs the full "up" sequence above:
-`terraform apply`, install ingress-nginx, `kubectl apply -f k8s/`, and
-prints the Ingress's hostname at the end.
+`terraform apply`, build and push the three service images to ECR,
+install storage/Mongo/Kafka/Redis, install Kong and Istio, deploy the
+app, and apply the gateway/mesh config — then prints every
+`LoadBalancer` Service in the `kong` namespace so you can find the
+public address (the exact Service name depends on the installed chart
+version — disclosed as unverified below, so this lists rather than
+guesses one name).
+
+Needs one GitHub Actions repository **secret** (not a variable — this
+one's sensitive) set beforehand: `ANTHROPIC_API_KEY`, a real Anthropic
+API key, used to create `chatbot-service`'s Secret on the cluster. No
+local/fake placeholder exists for this, same as the local `kind`
+setup's equivalent manual step.
 
 Deliberately manual: nothing here guesses when the cluster is worth
 paying for, in either direction — you decide when to bring it up, and
 you decide when to tear it down.
 
 **Disclosed limitation**: this hasn't been exercised against a real
-`terraform apply` run — no Terraform CLI was available to test with in
-the sandbox this was written in (see commit history for the
-specifics). Treat the first live run as a test and watch it; the IAM
-policy is a reasonable-effort reconstruction of what apply needs, not
-something verified end-to-end.
+`terraform apply` run, or a real EKS cluster at all — no Terraform CLI
+and no Docker daemon were available in the sandbox this (and the
+Kong/Istio/EBS-CSI additions) were written in (see commit history for
+the specifics). Treat the first live run as a real test, start to
+finish: the IAM policy, the EBS CSI/IRSA wiring, the image build/push
+step, and the Kong/Istio installs are each a reasonable-effort
+reconstruction of what's needed, not something watched working
+end-to-end.
 
 ## Feature environments
 
@@ -164,6 +197,38 @@ static placeholder credentials it uses locally
 this bucket, no static credential at all) is the IRSA item already
 listed below, now with a concrete bucket ARN to scope it to.
 
+## Storage (EBS CSI driver)
+
+`aws_eks_addon.ebs_csi` + `module.ebs_csi_irsa` (`ephemeral/main.tf`)
+install the EBS CSI driver and its IRSA role — without it, Mongo/
+Kafka/Redis's `PersistentVolumeClaim`s (`k8s/10-mongo.yaml` etc.) have
+no `StorageClass` to bind against at all. `k8s/eks/storage-class.yaml`
+is what actually marks one default; it lives outside the flat `k8s/`
+directory specifically so the shared `kubectl apply -f k8s/` command
+(used by both `kind` and EKS) never applies it to `kind`, which has
+its own working default `StorageClass` already and no EBS CSI driver
+to satisfy this one.
+
+Declared as a standalone `aws_eks_addon` resource rather than an entry
+in `module.eks`'s own `cluster_addons` map (like coredns/kube-proxy/
+vpc-cni) — seeded correctly, that would be a dependency cycle: the
+addon needs `module.ebs_csi_irsa`'s role ARN, and that module needs
+`module.eks`'s own OIDC provider ARN. Terraform can't resolve
+`module.eks` depending on something that depends on `module.eks`.
+
+## Gateway and mesh (Kong, Istio)
+
+Same Kong (north-south: auth, rate limiting, routing) + Istio
+(east-west: canary rollout, retries, circuit breaking, mTLS) setup as
+the local `kind` cluster — see `k8s/README.md`'s "Gateway vs. mesh"
+section for the full reasoning, including why mTLS is PERMISSIVE and
+not STRICT (Kong has no sidecar). Nothing here is AWS-specific: same
+Helm charts, same manifests under `k8s/kong/`/`k8s/istio/`. The only
+EKS-specific piece is `k8s/eks/catalogue-service-v2.yaml` — the
+Istio canary target's EKS counterpart to `k8s/istio/catalogue-service-v2.yaml`,
+since it needs a real ECR image reference instead of kind's hardcoded
+`:local`.
+
 ## Why this instance type / node count
 
 `eks_managed_node_groups.default` defaults to two `t3.medium` nodes —
@@ -187,9 +252,11 @@ only exists for a working day. Bump `node_instance_type`/`node_desired_size`
 - **A tighter `cluster_endpoint_public_access_cidrs`** — wide open by
   default, which is a reasonable tradeoff for a cluster that's only ever
   up for a few hours at a time, not for anything longer-lived.
-- **Building/pushing PR images to ECR** — `k8s/overlays/feature/render.sh`
-  deploys whatever image reference it's given; nothing here builds or
-  tags one per PR yet.
+- **Building/pushing PR images to ECR** — unlike the main dev
+  deployment (`rebuild-cluster.yml` now builds/pushes all three images
+  on every run), `k8s/overlays/feature/render.sh` still deploys
+  whatever image reference it's given; nothing builds or tags one per
+  PR yet.
 - **Restricting the shared delete-namespace RBAC to specific names** —
   Kubernetes RBAC can't express a name pattern, only a resource type,
   so the real scoping today is each IAM role's trust policy — see

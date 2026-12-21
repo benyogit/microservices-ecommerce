@@ -41,7 +41,7 @@ spec:
   replicas: 2
   # `version: v1` is in the Deployment's own selector (so it only ever
   # manages its own pods, not catalogue-service-v2's — see
-  # k8s/istio/catalogue-canary.yaml) but deliberately NOT in the
+  # k8s/istio/catalogue-service-v2.yaml) but deliberately NOT in the
   # Service's selector below, which stays just `app: catalogue-service`
   # so it targets both versions' pods. Istio's DestinationRule is what
   # splits traffic between them by this same label.

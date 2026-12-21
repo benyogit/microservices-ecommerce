@@ -1,0 +1,29 @@
+# EKS-only — in k8s/eks/, not the flat k8s/ directory, specifically so
+# `kubectl apply -f k8s/` (used by both local kind and EKS) never picks
+# this up on kind. kind ships its own working default StorageClass
+# (local-path-provisioner); if this one were also applied there and
+# also marked default, two default StorageClasses would exist and
+# Kubernetes would pick one somewhat arbitrarily — quite possibly this
+# one, which has no working provisioner on kind at all (no EBS CSI
+# driver runs there), breaking Mongo/Kafka/Redis's PVCs that currently
+# work fine locally.
+#
+# On EKS there's no default StorageClass at all until this exists —
+# the EBS CSI driver (terraform/ephemeral/main.tf's aws_eks_addon.ebs_csi)
+# provisions volumes, but nothing marks a StorageClass as default on
+# its own.
+#
+# WaitForFirstConsumer (not Immediate): delays provisioning the EBS
+# volume until a pod actually needs it, so it gets created in the same
+# AZ as whichever node schedules that pod — Immediate binding can pick
+# an AZ with no capacity for the pod needing it.
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: ebs-gp3
+  annotations:
+    storageclass.kubernetes.io/is-default-class: "true"
+provisioner: ebs.csi.aws.com
+parameters:
+  type: gp3
+volumeBindingMode: WaitForFirstConsumer

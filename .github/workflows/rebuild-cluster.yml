@@ -64,26 +64,100 @@ jobs:
       - name: Point kubectl at the cluster
         run: aws eks update-kubeconfig --name "$EKS_CLUSTER_NAME" --region "$AWS_REGION"
 
-      - name: Install ingress-nginx
+      - name: Build and push images
+        id: images
+        working-directory: services
         run: |
           set -euo pipefail
-          # The AWS manifest (Service: type=LoadBalancer), not kind's —
-          # see terraform/README.md's "Bringing it up and down". EKS
-          # provisions a Classic ELB for this with no extra controller
-          # needed.
-          kubectl apply -f https://raw.githubusercontent.com/kubernetes/ingress-nginx/main/deploy/static/provider/aws/deploy.yaml
-          kubectl wait --namespace ingress-nginx \
+          account_id=$(aws sts get-caller-identity --query Account --output text)
+          registry="${account_id}.dkr.ecr.${AWS_REGION}.amazonaws.com"
+          sha="${GITHUB_SHA::12}"
+
+          aws ecr get-login-password --region "$AWS_REGION" | \
+            docker login --username AWS --password-stdin "$registry"
+
+          for svc in catalogue-service cart-service chatbot-service; do
+            image="${registry}/${svc}:${sha}"
+            docker build --target production -f "${svc}/Dockerfile" -t "$image" .
+            docker push "$image"
+            echo "${svc}_image=${image}" >> "$GITHUB_OUTPUT"
+          done
+
+      - name: Create the namespace and chatbot-service secret
+        run: |
+          set -euo pipefail
+          kubectl apply -f k8s/00-namespace.yaml
+          # Real key, from a GitHub Actions repository *secret* (not a
+          # variable — this one's sensitive) named ANTHROPIC_API_KEY.
+          # No local/fake placeholder exists for this, same as the
+          # local kind setup's equivalent manual step.
+          kubectl create secret generic chatbot-service-secrets \
+            --namespace catalogue \
+            --from-literal=ANTHROPIC_API_KEY="${{ secrets.ANTHROPIC_API_KEY }}" \
+            --dry-run=client -o yaml | kubectl apply -f -
+
+      - name: Install storage and the datastores
+        run: |
+          set -euo pipefail
+          # EKS-only — see k8s/eks/storage-class.yaml's comment for why
+          # this must never be applied on kind.
+          kubectl apply -f k8s/eks/storage-class.yaml
+          kubectl apply -f k8s/10-mongo.yaml -f k8s/20-kafka.yaml -f k8s/25-redis.yaml
+
+      - name: Install Kong
+        run: |
+          set -euo pipefail
+          helm repo add kong https://charts.konghq.com
+          helm repo update
+          helm install kong kong/ingress -n kong --create-namespace \
+            --set controller.ingressClass=kong
+          kubectl wait --namespace kong \
             --for=condition=ready pod \
-            --selector=app.kubernetes.io/component=controller \
+            --selector=app.kubernetes.io/instance=kong \
             --timeout=180s
 
-      - name: Deploy the app
-        run: kubectl apply -f k8s/
+      - name: Install Istio
+        run: |
+          set -euo pipefail
+          helm repo add istio https://istio-release.storage.googleapis.com/charts
+          helm repo update
+          helm install istio-base istio/base -n istio-system --create-namespace
+          helm install istiod istio/istiod -n istio-system --wait
 
-      - name: Print the Ingress's public address
+      - name: Deploy the app
+        run: |
+          set -euo pipefail
+          k8s/overlays/dev/render.sh \
+            "${{ steps.images.outputs.catalogue-service_image }}" \
+            "${{ steps.images.outputs.cart-service_image }}" \
+            "${{ steps.images.outputs.chatbot-service_image }}" \
+            --apply
+
+      - name: Apply the gateway and mesh policy
+        run: |
+          set -euo pipefail
+          kubectl apply -f k8s/kong/
+          kubectl apply -f k8s/90-ingress.yaml
+          kubectl apply -f k8s/96-namespace-cleanup-rbac.yaml
+          kubectl apply -f k8s/istio/peer-authentication.yaml
+          kubectl apply -f k8s/istio/catalogue-traffic-policy.yaml
+
+          # catalogue-service-v2 (the Istio canary target) needs a real
+          # image too — same placeholder-substitution approach as
+          # k8s/overlays/dev/render.sh, just for this one file rather
+          # than a full Kustomize overlay, since it's the only EKS-
+          # specific resource with no Kustomize base of its own.
+          sed "s#__IMAGE_CATALOGUE_V2__#${{ steps.images.outputs.catalogue-service_image }}#g" \
+            k8s/eks/catalogue-service-v2.yaml | kubectl apply -f -
+
+      - name: Print Kong's public address
         run: |
           set -euo pipefail
           echo "Load balancer may take a minute or two to get a hostname assigned."
-          kubectl get svc -n ingress-nginx ingress-nginx-controller \
-            -o jsonpath='{.status.loadBalancer.ingress[0].hostname}'
-          echo
+          # The proxy Service's exact name depends on the installed
+          # Kong chart version (unverified here — see k8s/README.md's
+          # disclosed limitation); list every LoadBalancer Service in
+          # the kong namespace rather than guessing one name that might
+          # be wrong.
+          kubectl get svc -n kong -o wide
+

@@ -1,0 +1,61 @@
+# EKS counterpart to k8s/istio/catalogue-service-v2.yaml — same
+# Deployment, real ECR image reference instead of kind's hardcoded
+# :local. __IMAGE_CATALOGUE_V2__ is substituted by rebuild-cluster.yml
+# before this is applied (same placeholder-substitution approach as
+# k8s/overlays/dev/render.sh and k8s/overlays/feature/render.sh).
+#
+# Same image as v1 by default (rebuild-cluster.yml passes the same
+# just-built catalogue-service image for both) since there's no actual
+# v2 build to point it at yet — the point here is the routing
+# mechanism, not a real code change. Point this at a real new image tag
+# when you have one; nothing else needs to change.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: catalogue-service-v2
+  namespace: catalogue
+  labels:
+    app: catalogue-service
+    version: v2
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: catalogue-service
+      version: v2
+  template:
+    metadata:
+      labels:
+        app: catalogue-service
+        version: v2
+    spec:
+      containers:
+        - name: catalogue-service
+          image: __IMAGE_CATALOGUE_V2__
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 3000
+          envFrom:
+            - configMapRef:
+                name: catalogue-service-config
+            - secretRef:
+                name: catalogue-service-secrets
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 3000
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 3000
+            initialDelaySeconds: 10
+            periodSeconds: 20

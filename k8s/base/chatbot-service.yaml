@@ -1,0 +1,75 @@
+# Namespace-agnostic building block, same role as catalogue-service.yaml/
+# cart-service.yaml in this folder — see their comments for why this is
+# separate from k8s/40-chatbot-service.yaml (kind-specific: imagePullPolicy
+# Never, hardcoded namespace) rather than shared with it.
+#
+# No Secret here, unlike catalogue-service.yaml's fake AWS credentials —
+# there's no safe placeholder for ANTHROPIC_API_KEY. Whatever applies
+# this (k8s/overlays/dev/, rebuild-cluster.yml) must create the real
+# `chatbot-service-secrets` Secret itself first.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: chatbot-service-config
+data:
+  PORT: "3002"
+  REDIS_URL: redis://redis:6379
+  CATALOGUE_SERVICE_URL: http://catalogue-service:3000
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: chatbot-service
+  labels:
+    app: chatbot-service
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: chatbot-service
+  template:
+    metadata:
+      labels:
+        app: chatbot-service
+    spec:
+      containers:
+        - name: chatbot-service
+          image: chatbot-service:local
+          imagePullPolicy: Never
+          ports:
+            - containerPort: 3002
+          envFrom:
+            - configMapRef:
+                name: chatbot-service-config
+            - secretRef:
+                name: chatbot-service-secrets
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 3002
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 3002
+            initialDelaySeconds: 10
+            periodSeconds: 20
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: chatbot-service
+spec:
+  selector:
+    app: chatbot-service
+  ports:
+    - port: 3002
+      targetPort: 3002

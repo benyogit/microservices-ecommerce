@@ -1,0 +1,23 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# Fixed, unlike overlays/feature/'s __PR_NAMESPACE__ placeholder —
+# there's exactly one dev deployment, not one per PR.
+namespace: catalogue
+
+# Referencing the three base files directly rather than `../../base`
+# (a Kustomization of its own) deliberately: ../../base only bundles
+# catalogue-service.yaml + cart-service.yaml (what overlays/feature/
+# needs), and adding chatbot-service.yaml to it would make every PR
+# feature environment also get an unpatched, un-credentialed
+# chatbot-service pod that can only fail to start. Listing all three
+# files here instead needs no change to base/kustomization.yaml at all.
+resources:
+  - ../../base/catalogue-service.yaml
+  - ../../base/cart-service.yaml
+  - ../../base/chatbot-service.yaml
+
+patches:
+  - path: patch-catalogue-service.yaml
+  - path: patch-cart-service.yaml
+  - path: patch-chatbot-service.yaml

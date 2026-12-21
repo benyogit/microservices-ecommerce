@@ -1,0 +1,59 @@
+# Local kind only — hardcoded :local image, same as
+# k8s/30-catalogue-service.yaml's v1. The EKS equivalent is
+# k8s/eks/catalogue-service-v2.yaml, which takes a real ECR image
+# reference instead; the two aren't applied on the same cluster.
+#
+# catalogue-traffic-policy.yaml (this folder) is the environment-agnostic
+# half — the DestinationRule/VirtualService that actually route traffic
+# to this Deployment have no image reference at all, so that file is
+# shared between kind and EKS unchanged.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: catalogue-service-v2
+  namespace: catalogue
+  labels:
+    app: catalogue-service
+    version: v2
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: catalogue-service
+      version: v2
+  template:
+    metadata:
+      labels:
+        app: catalogue-service
+        version: v2
+    spec:
+      containers:
+        - name: catalogue-service
+          image: catalogue-service:local
+          imagePullPolicy: Never
+          ports:
+            - containerPort: 3000
+          envFrom:
+            - configMapRef:
+                name: catalogue-service-config
+            - secretRef:
+                name: catalogue-service-secrets
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 3000
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 3000
+            initialDelaySeconds: 10
+            periodSeconds: 20
