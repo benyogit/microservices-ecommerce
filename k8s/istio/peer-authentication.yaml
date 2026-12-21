@@ -1,0 +1,25 @@
+# PERMISSIVE, not STRICT — deliberately. Kong (k8s/kong/, k8s/90-ingress.yaml)
+# has no istio-proxy sidecar, so its proxied requests into
+# catalogue-service/cart-service/chatbot-service arrive as plain HTTP.
+# STRICT mode would require every inbound connection to present a
+# mesh mTLS certificate and reject Kong's traffic outright, breaking
+# every path through the gateway.
+#
+# This resource is mostly here to make the policy explicit and
+# reviewable — Istio already auto-upgrades sidecar-to-sidecar traffic
+# (cart-service -> catalogue-service, chatbot-service -> catalogue-service)
+# to mTLS by default, with or without this file, as long as both sides
+# have a sidecar (00-namespace.yaml's injection label). What PERMISSIVE
+# actually adds here is accepting Kong's plaintext alongside that.
+#
+# STRICT becomes safe to turn on once Kong itself is onboarded into the
+# mesh (sidecar-injected, or replaced/fronted by an Istio Gateway for
+# mesh-internal ingress) — not attempted here; flagged in k8s/README.md.
+apiVersion: security.istio.io/v1beta1
+kind: PeerAuthentication
+metadata:
+  name: default
+  namespace: catalogue
+spec:
+  mtls:
+    mode: PERMISSIVE

@@ -1,0 +1,117 @@
+# Demonstrates weighted canary routing for east-west traffic — the
+# internal calls cart-service and chatbot-service make to
+# catalogue-service, not the external Kong-fronted path (Kong doesn't
+# know or care that there are two subsets back here; it just hits the
+# catalogue-service Service like always).
+#
+# catalogue-service-v2 is a second Deployment, same image as v1 today
+# (k8s/30-catalogue-service.yaml) since there's no actual v2 build to
+# point it at — the point here is the routing mechanism, not a real
+# code change. Point its `image` at a real new version when you have
+# one; nothing else about this file needs to change.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: catalogue-service-v2
+  namespace: catalogue
+  labels:
+    app: catalogue-service
+    version: v2
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: catalogue-service
+      version: v2
+  template:
+    metadata:
+      labels:
+        app: catalogue-service
+        version: v2
+    spec:
+      containers:
+        - name: catalogue-service
+          image: catalogue-service:local
+          imagePullPolicy: Never
+          ports:
+            - containerPort: 3000
+          envFrom:
+            - configMapRef:
+                name: catalogue-service-config
+            - secretRef:
+                name: catalogue-service-secrets
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 3000
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 3000
+            initialDelaySeconds: 10
+            periodSeconds: 20
+---
+# Defines v1/v2 as named subsets of the one catalogue-service Service
+# (k8s/30-catalogue-service.yaml's selector matches both, by `app`
+# alone) — the VirtualService below is what actually splits traffic
+# between them; this just tells Istio how to recognize each subset and
+# sets a shared traffic policy for calls to either.
+apiVersion: networking.istio.io/v1beta1
+kind: DestinationRule
+metadata:
+  name: catalogue-service
+  namespace: catalogue
+spec:
+  host: catalogue-service
+  trafficPolicy:
+    # Circuit breaking: if catalogue-service starts erroring, stop
+    # sending it traffic for a while instead of letting cart-service/
+    # chatbot-service keep hammering a struggling pod.
+    outlierDetection:
+      consecutive5xxErrors: 3
+      interval: 10s
+      baseEjectionTime: 30s
+      maxEjectionPercent: 100
+  subsets:
+    - name: v1
+      labels:
+        version: v1
+    - name: v2
+      labels:
+        version: v2
+---
+# 90/10 split: 90% of calls from cart-service/chatbot-service to
+# catalogue-service land on v1, 10% on v2. Change the weights to shift
+# traffic gradually — e.g. 50/50, then 0/100 once v2's proven out, then
+# delete the v1 Deployment and this subset split entirely.
+apiVersion: networking.istio.io/v1beta1
+kind: VirtualService
+metadata:
+  name: catalogue-service
+  namespace: catalogue
+spec:
+  hosts:
+    - catalogue-service
+  http:
+    - route:
+        - destination:
+            host: catalogue-service
+            subset: v1
+          weight: 90
+        - destination:
+            host: catalogue-service
+            subset: v2
+          weight: 10
+      retries:
+        attempts: 3
+        perTryTimeout: 2s
+        retryOn: 5xx,reset,connect-failure

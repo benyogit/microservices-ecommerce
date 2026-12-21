@@ -25,6 +25,14 @@ spec:
     metadata:
       labels:
         app: mongo
+      annotations:
+        # Opts out of the namespace-wide Istio sidecar injection
+        # (see 00-namespace.yaml) — mongo's own replica-set
+        # initiation/health-check exec commands and internal protocol
+        # have no need for mesh traffic management, and a stateful
+        # workload is the last place worth the risk of finding out a
+        # sidecar interacts badly with its liveness/healthcheck probes.
+        sidecar.istio.io/inject: "false"
     spec:
       containers:
         - name: mongo

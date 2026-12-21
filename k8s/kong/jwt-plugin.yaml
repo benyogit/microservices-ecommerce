@@ -1,0 +1,47 @@
+# This is a stand-in for a real identity provider (Cognito, Auth0, ...)
+# — there's no auth/identity service anywhere in this repo that issues
+# tokens, and building one is out of scope here. What this proves is
+# the gateway correctly rejecting unauthenticated requests and
+# accepting ones with a valid token signed by a key Kong knows about;
+# swapping this for a real IdP means pointing the jwt plugin at that
+# IdP's JWKS endpoint instead of a static per-consumer secret, and
+# deleting the Secret/KongConsumer below.
+#
+# cart-service's own README already assumes something upstream
+# validates a JWT and forwards X-User-Id (see its openapi.yaml) — this
+# is that "something," though wiring the validated token's claims into
+# that header still isn't done (would need a request-transformer
+# plugin on top of this) — the client still sends X-User-Id itself for
+# now, same as before this change.
+apiVersion: configuration.konghq.com/v1
+kind: KongPlugin
+metadata:
+  name: jwt-auth
+  namespace: catalogue
+plugin: jwt
+---
+# HS256 shared secret — fine for a local demo credential, same spirit
+# as catalogue-service-secrets' fake AWS keys. Never reuse this value
+# anywhere real; a real deployment replaces this whole file with JWKS
+# config pointed at a real IdP instead.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: demo-consumer-jwt
+  namespace: catalogue
+  labels:
+    konghq.com/credential: jwt
+type: Opaque
+stringData:
+  key: demo-consumer-key
+  algorithm: HS256
+  secret: local-demo-shared-secret-change-me
+---
+apiVersion: configuration.konghq.com/v1
+kind: KongConsumer
+metadata:
+  name: demo-consumer
+  namespace: catalogue
+username: demo-consumer
+credentials:
+  - demo-consumer-jwt

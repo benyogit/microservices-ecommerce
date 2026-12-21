@@ -25,6 +25,11 @@ spec:
     metadata:
       labels:
         app: kafka
+      annotations:
+        # Opts out of the namespace-wide Istio sidecar injection — see
+        # 10-mongo.yaml's comment for why brokers/databases are
+        # excluded here.
+        sidecar.istio.io/inject: "false"
     spec:
       containers:
         - name: kafka

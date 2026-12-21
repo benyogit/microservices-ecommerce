@@ -1,34 +1,83 @@
 # Kubernetes has no built-in API gateway — Ingress is just a routing spec.
-# ingress-nginx (installed separately, see k8s/README.md) is the actual
-# gateway implementation that reads this resource and does the routing.
+# Kong (installed separately, see k8s/README.md) is the actual gateway
+# implementation that reads these resources and does the routing, auth,
+# and rate limiting — replacing ingress-nginx, which only ever did
+# routing.
 #
-# Path-prefixed (/catalogue/..., /cart/...) rather than serving each
-# service at "/", so one entrypoint fans out to multiple backend services
-# by path — the actual reason to route through a gateway instead of
-# hitting each service's own port directly.
+# Split into one Ingress per service rather than one Ingress with three
+# path rules, because they need DIFFERENT path-stripping behavior and
+# Kong's strip-path annotation applies per-Ingress, not per-rule:
+#
+# - catalogue-service's own routes are at /products, /categories — no
+#   /catalogue prefix of their own — so the external /catalogue prefix
+#   must be stripped before forwarding.
+# - cart-service and chatbot-service mount their routes AT /cart and
+#   /chat respectively (app.use('/cart', ...) / app.use('/chat', ...)),
+#   so the external prefix must NOT be stripped — the forwarded request
+#   needs to still say /cart or /chat, or it won't match anything.
+#   (The previous ingress-nginx config stripped all three uniformly,
+#   which would have broken cart-service and chatbot-service the first
+#   time anyone actually sent a request through it — never caught here,
+#   since nothing in this project has run against a live cluster.)
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
   name: catalogue-gateway
   namespace: catalogue
   annotations:
-    nginx.ingress.kubernetes.io/rewrite-target: /$2
+    konghq.com/strip-path: "true"
+    konghq.com/plugins: jwt-auth,rate-limiting-example
 spec:
-  ingressClassName: nginx
+  ingressClassName: kong
   rules:
     - http:
         paths:
-          - path: /catalogue(/|$)(.*)
-            pathType: ImplementationSpecific
+          - path: /catalogue
+            pathType: Prefix
             backend:
               service:
                 name: catalogue-service
                 port:
                   number: 3000
-          - path: /cart(/|$)(.*)
-            pathType: ImplementationSpecific
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: cart-gateway
+  namespace: catalogue
+  annotations:
+    konghq.com/strip-path: "false"
+    konghq.com/plugins: jwt-auth,rate-limiting-example
+spec:
+  ingressClassName: kong
+  rules:
+    - http:
+        paths:
+          - path: /cart
+            pathType: Prefix
             backend:
               service:
                 name: cart-service
                 port:
                   number: 3001
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: chat-gateway
+  namespace: catalogue
+  annotations:
+    konghq.com/strip-path: "false"
+    konghq.com/plugins: jwt-auth,rate-limiting-example
+spec:
+  ingressClassName: kong
+  rules:
+    - http:
+        paths:
+          - path: /chat
+            pathType: Prefix
+            backend:
+              service:
+                name: chatbot-service
+                port:
+                  number: 3002

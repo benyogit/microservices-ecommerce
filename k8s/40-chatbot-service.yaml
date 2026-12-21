@@ -1,0 +1,85 @@
+# chatbot-service was wired into docker-compose.yml but never had a
+# local-kind manifest — added here so `kubectl apply -f k8s/` brings up
+# the same three services docker-compose does.
+#
+# Unlike catalogue-service-secrets, there is no fake/local placeholder
+# for ANTHROPIC_API_KEY — the Anthropic API has no offline mock. Create
+# the real Secret yourself before applying this file:
+#
+#   kubectl create namespace catalogue --dry-run=client -o yaml | kubectl apply -f -
+#   kubectl create secret generic chatbot-service-secrets \
+#     --namespace catalogue \
+#     --from-literal=ANTHROPIC_API_KEY=sk-ant-... \
+#     --dry-run=client -o yaml | kubectl apply -f -
+#
+# `kubectl apply -f k8s/` will fail to start this Deployment (ImagePullBackOff
+# aside) until that Secret exists, same as any other missing dependency.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: chatbot-service-config
+  namespace: catalogue
+data:
+  PORT: "3002"
+  REDIS_URL: redis://redis:6379
+  CATALOGUE_SERVICE_URL: http://catalogue-service:3000
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: chatbot-service
+  namespace: catalogue
+  labels:
+    app: chatbot-service
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: chatbot-service
+  template:
+    metadata:
+      labels:
+        app: chatbot-service
+    spec:
+      containers:
+        - name: chatbot-service
+          image: chatbot-service:local
+          imagePullPolicy: Never
+          ports:
+            - containerPort: 3002
+          envFrom:
+            - configMapRef:
+                name: chatbot-service-config
+            - secretRef:
+                name: chatbot-service-secrets
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 3002
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 3002
+            initialDelaySeconds: 10
+            periodSeconds: 20
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: chatbot-service
+  namespace: catalogue
+spec:
+  selector:
+    app: chatbot-service
+  ports:
+    - port: 3002
+      targetPort: 3002

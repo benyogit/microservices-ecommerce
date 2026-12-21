@@ -9,8 +9,10 @@ Top-level layout — one concern per folder:
   `kind` cluster
 - **`terraform/`** — AWS infrastructure for running the stack on EKS,
   split into a `persistent/` root (state backend, ECR) and an
-  `ephemeral/` root (VPC, EKS cluster, node group) meant to be destroyed
-  nightly and rebuilt each morning to avoid paying for an idle cluster
+  `ephemeral/` root (VPC, EKS cluster, node group) meant to be torn
+  down when not in use, to avoid paying for an idle cluster — both
+  directions are manual (`rebuild-cluster.yml` / `terraform destroy`),
+  not on any schedule
 
 See [`services/README.md`](services/README.md) for the services
 themselves, local dev setup, and the npm workspaces layout.
@@ -18,7 +20,11 @@ themselves, local dev setup, and the npm workspaces layout.
 ## Local Kubernetes
 
 [`k8s/`](k8s/README.md) — runs the stack on a local `kind` cluster behind
-an `ingress-nginx` gateway. Free, local, spin up/down on demand.
+a [Kong](https://docs.konghq.com/kubernetes-ingress-controller/) gateway
+(auth, rate limiting, routing) and meshed with
+[Istio](https://istio.io/) for traffic management between services
+(canary rollout, retries, circuit breaking, mTLS). Free, local, spin
+up/down on demand.
 
 ## Cloud (EKS)
 

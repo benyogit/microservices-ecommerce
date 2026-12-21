@@ -2,3 +2,11 @@ apiVersion: v1
 kind: Namespace
 metadata:
   name: catalogue
+  labels:
+    # Tells Istio's sidecar-injector webhook to add an istio-proxy
+    # container to every pod created in this namespace from here on —
+    # inert if Istio isn't installed (see k8s/README.md), since there's
+    # no webhook to act on it. Existing pods aren't retroactively
+    # injected; they need deleting (or the Deployment rolling) after
+    # this label is applied for the sidecar to actually show up.
+    istio-injection: enabled

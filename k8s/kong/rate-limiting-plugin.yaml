@@ -1,0 +1,16 @@
+# Referenced by k8s/90-ingress.yaml's `konghq.com/plugins` annotation.
+# `policy: local` keeps the counter in each Kong proxy pod's own memory
+# — no Redis/Postgres needed for it — which is the right tradeoff for a
+# single local demo and the right thing to swap (to `redis`, pointed at
+# the same Redis cart-service/chatbot-service already use) the moment
+# Kong itself runs more than one replica, since `local` counts don't
+# sync across pods.
+apiVersion: configuration.konghq.com/v1
+kind: KongPlugin
+metadata:
+  name: rate-limiting-example
+  namespace: catalogue
+plugin: rate-limiting
+config:
+  minute: 20
+  policy: local
