@@ -64,14 +64,46 @@ terraform -chdir=persistent output -raw github_actions_pr_cleanup_role_arn
 
 terraform -chdir=persistent output -raw github_actions_infra_lifecycle_role_arn
 # -> set this as AWS_INFRA_LIFECYCLE_ROLE_ARN
+
+terraform -chdir=persistent output -raw github_actions_image_build_role_arn
+# -> set this as AWS_IMAGE_BUILD_ROLE_ARN
 ```
+
+## Build and push
+
+`.github/workflows/build-and-push.yml` — runs on every push to `main`
+that touches `services/**`, independently of the cluster lifecycle
+below. It builds all three service images and pushes each to ECR
+twice: once tagged with the 12-character commit SHA, once tagged
+`:latest`. Nothing else in this repo reads the SHA tag today — it's
+there for traceability (which commit produced the image currently
+running) — but everything that deploys (the "up" sequence below,
+`rebuild-cluster.yml`, `k8s/overlays/dev/`) always pulls `:latest`.
+
+This is a deliberate split from `rebuild-cluster.yml`: that workflow
+used to build the images itself, triggered manually right before a
+demo. Decoupling means `main` always has a fresh, deployable image
+within a few minutes of merge, and bringing the cluster up is just
+"apply infra + deploy whatever's already in ECR" rather than also
+waiting on a Docker build.
+
+Uses its own IAM role (`AWS_IMAGE_BUILD_ROLE_ARN`), scoped to ECR
+auth/push against just the three repos `persistent/` creates — see
+`persistent/github-oidc.tf`'s comment on why this isn't folded into
+`infra_lifecycle`'s broader role even though both trust the same
+push-to-`main` claim.
+
+**Disclosed limitation**: unverified — no Docker daemon was available
+in the sandbox this was written in, so the build/push steps haven't
+run for real.
 
 ## Bringing it up and down
 
 Bringing it up is a button-press — see "Rebuild" below, which
 automates everything here except the last two lines. Tearing it down
 is still a manual command; nothing here does that automatically. The
-full sequence:
+full sequence, assuming `build-and-push.yml` has already pushed
+`:latest` images (see above):
 
 ```sh
 cd ephemeral
@@ -79,12 +111,6 @@ cd ephemeral
 # up
 terraform apply
 aws eks update-kubeconfig --name microservices-ecommerce-dev --region us-east-1
-
-# build + push catalogue-service/cart-service/chatbot-service images
-# to ECR (persistent/ already created the repos) — real step now,
-# see rebuild-cluster.yml's "Build and push images"; not shown in
-# full here since it needs account-id/region string-building that's
-# easier to read as a script than inline in a README
 
 kubectl apply -f ../../k8s/00-namespace.yaml
 kubectl create secret generic chatbot-service-secrets -n catalogue \
@@ -99,11 +125,15 @@ helm install kong kong/ingress -n kong --create-namespace --set controller.ingre
 helm install istio-base istio/base -n istio-system --create-namespace
 helm install istiod istio/istiod -n istio-system --wait
 
-# deploy the app (image refs from the build/push step above)
-k8s/overlays/dev/render.sh "$CATALOGUE_IMAGE" "$CART_IMAGE" "$CHATBOT_IMAGE" --apply
+# deploy the app — :latest, as pushed by build-and-push.yml
+ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
+REGISTRY="$ACCOUNT_ID.dkr.ecr.us-east-1.amazonaws.com"
+k8s/overlays/dev/render.sh \
+  "$REGISTRY/catalogue-service:latest" "$REGISTRY/cart-service:latest" "$REGISTRY/chatbot-service:latest" \
+  --apply
 kubectl apply -f ../../k8s/kong/ -f ../../k8s/90-ingress.yaml -f ../../k8s/96-namespace-cleanup-rbac.yaml
 kubectl apply -f ../../k8s/istio/peer-authentication.yaml -f ../../k8s/istio/catalogue-traffic-policy.yaml
-sed "s#__IMAGE_CATALOGUE_V2__#$CATALOGUE_IMAGE#g" ../../k8s/eks/catalogue-service-v2.yaml | kubectl apply -f -
+sed "s#__IMAGE_CATALOGUE_V2__#$REGISTRY/catalogue-service:latest#g" ../../k8s/eks/catalogue-service-v2.yaml | kubectl apply -f -
 
 # down — delete Kong's namespace FIRST. Its load balancer is an AWS
 # resource that Kubernetes provisioned, not something Terraform created
@@ -117,8 +147,7 @@ terraform destroy
 
 That's the full sequence `rebuild-cluster.yml` automates (except the
 last two "down" lines, which stay manual) — see its actual steps for
-the exact commands, including the `account_id`/`$GITHUB_SHA`-based
-image tagging this leaves abbreviated above.
+the exact commands.
 
 Nothing watches for idle time or tears this down on its own (that
 existed briefly as a scheduled `idle-destroy.yml` workflow and was
@@ -130,13 +159,14 @@ the "down" half yourself when you're done with it.
 `.github/workflows/rebuild-cluster.yml` — `workflow_dispatch` only, run
 by hand from the Actions tab right before you actually need the
 cluster (a demo, an interview). Runs the full "up" sequence above:
-`terraform apply`, build and push the three service images to ECR,
-install storage/Mongo/Kafka/Redis, install Kong and Istio, deploy the
-app, and apply the gateway/mesh config — then prints every
-`LoadBalancer` Service in the `kong` namespace so you can find the
-public address (the exact Service name depends on the installed chart
-version — disclosed as unverified below, so this lists rather than
-guesses one name).
+`terraform apply`, install storage/Mongo/Kafka/Redis, install Kong and
+Istio, deploy the app from whatever `build-and-push.yml` most recently
+tagged `:latest`, and apply the gateway/mesh config — then prints
+every `LoadBalancer` Service in the `kong` namespace so you can find
+the public address (the exact Service name depends on the installed
+chart version — disclosed as unverified below, so this lists rather
+than guesses one name). It does **not** build or push images itself —
+see "Build and push" above.
 
 Needs one GitHub Actions repository **secret** (not a variable — this
 one's sensitive) set beforehand: `ANTHROPIC_API_KEY`, a real Anthropic
@@ -153,10 +183,9 @@ you decide when to tear it down.
 and no Docker daemon were available in the sandbox this (and the
 Kong/Istio/EBS-CSI additions) were written in (see commit history for
 the specifics). Treat the first live run as a real test, start to
-finish: the IAM policy, the EBS CSI/IRSA wiring, the image build/push
-step, and the Kong/Istio installs are each a reasonable-effort
-reconstruction of what's needed, not something watched working
-end-to-end.
+finish: the IAM policy, the EBS CSI/IRSA wiring, and the Kong/Istio
+installs are each a reasonable-effort reconstruction of what's needed,
+not something watched working end-to-end.
 
 ## Feature environments
 
@@ -253,10 +282,10 @@ only exists for a working day. Bump `node_instance_type`/`node_desired_size`
   default, which is a reasonable tradeoff for a cluster that's only ever
   up for a few hours at a time, not for anything longer-lived.
 - **Building/pushing PR images to ECR** — unlike the main dev
-  deployment (`rebuild-cluster.yml` now builds/pushes all three images
-  on every run), `k8s/overlays/feature/render.sh` still deploys
-  whatever image reference it's given; nothing builds or tags one per
-  PR yet.
+  deployment (`build-and-push.yml` builds/pushes all three images on
+  every push to `main`), `k8s/overlays/feature/render.sh` still
+  deploys whatever image reference it's given; nothing builds or tags
+  one per PR yet.
 - **Restricting the shared delete-namespace RBAC to specific names** —
   Kubernetes RBAC can't express a name pattern, only a resource type,
   so the real scoping today is each IAM role's trust policy — see

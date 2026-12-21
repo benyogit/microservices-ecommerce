@@ -64,25 +64,6 @@ jobs:
       - name: Point kubectl at the cluster
         run: aws eks update-kubeconfig --name "$EKS_CLUSTER_NAME" --region "$AWS_REGION"
 
-      - name: Build and push images
-        id: images
-        working-directory: services
-        run: |
-          set -euo pipefail
-          account_id=$(aws sts get-caller-identity --query Account --output text)
-          registry="${account_id}.dkr.ecr.${AWS_REGION}.amazonaws.com"
-          sha="${GITHUB_SHA::12}"
-
-          aws ecr get-login-password --region "$AWS_REGION" | \
-            docker login --username AWS --password-stdin "$registry"
-
-          for svc in catalogue-service cart-service chatbot-service; do
-            image="${registry}/${svc}:${sha}"
-            docker build --target production -f "${svc}/Dockerfile" -t "$image" .
-            docker push "$image"
-            echo "${svc}_image=${image}" >> "$GITHUB_OUTPUT"
-          done
-
       - name: Create the namespace and chatbot-service secret
         run: |
           set -euo pipefail
@@ -127,10 +108,18 @@ jobs:
       - name: Deploy the app
         run: |
           set -euo pipefail
+          # Images are built and pushed separately, by
+          # build-and-push.yml on every push to main — this workflow
+          # only ever deploys whatever that workflow most recently
+          # tagged :latest. See terraform/README.md's "Build and
+          # push" section.
+          account_id=$(aws sts get-caller-identity --query Account --output text)
+          registry="${account_id}.dkr.ecr.${AWS_REGION}.amazonaws.com"
+
           k8s/overlays/dev/render.sh \
-            "${{ steps.images.outputs.catalogue-service_image }}" \
-            "${{ steps.images.outputs.cart-service_image }}" \
-            "${{ steps.images.outputs.chatbot-service_image }}" \
+            "${registry}/catalogue-service:latest" \
+            "${registry}/cart-service:latest" \
+            "${registry}/chatbot-service:latest" \
             --apply
 
       - name: Apply the gateway and mesh policy
@@ -147,7 +136,9 @@ jobs:
           # k8s/overlays/dev/render.sh, just for this one file rather
           # than a full Kustomize overlay, since it's the only EKS-
           # specific resource with no Kustomize base of its own.
-          sed "s#__IMAGE_CATALOGUE_V2__#${{ steps.images.outputs.catalogue-service_image }}#g" \
+          account_id=$(aws sts get-caller-identity --query Account --output text)
+          registry="${account_id}.dkr.ecr.${AWS_REGION}.amazonaws.com"
+          sed "s#__IMAGE_CATALOGUE_V2__#${registry}/catalogue-service:latest#g" \
             k8s/eks/catalogue-service-v2.yaml | kubectl apply -f -
 
       - name: Print Kong's public address

@@ -1,0 +1,54 @@
+name: Build and push images
+
+# Runs on every push to main that touches a service, independently of
+# rebuild-cluster.yml (manual only — see its own comment). This
+# workflow owns building; that one only ever deploys whatever image
+# this one most recently tagged :latest. See terraform/README.md's
+# "Build and push" section.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "services/**"
+      - ".github/workflows/build-and-push.yml"
+
+permissions:
+  id-token: write
+  contents: read
+
+env:
+  AWS_REGION: us-east-1
+
+jobs:
+  build-and-push:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure AWS credentials via OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          # Scoped to just ECR auth + push to the three repos
+          # persistent/ creates — see terraform/persistent/github-oidc.tf's
+          # comment on why this is a role apart from infra_lifecycle's,
+          # even though both trust the same push-to-main sub claim.
+          role-to-assume: ${{ vars.AWS_IMAGE_BUILD_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Build and push
+        working-directory: services
+        run: |
+          set -euo pipefail
+          account_id=$(aws sts get-caller-identity --query Account --output text)
+          registry="${account_id}.dkr.ecr.${AWS_REGION}.amazonaws.com"
+          sha="${GITHUB_SHA::12}"
+
+          aws ecr get-login-password --region "$AWS_REGION" | \
+            docker login --username AWS --password-stdin "$registry"
+
+          for svc in catalogue-service cart-service chatbot-service; do
+            image="${registry}/${svc}"
+            docker build --target production -f "${svc}/Dockerfile" -t "${image}:${sha}" -t "${image}:latest" .
+            docker push "${image}:${sha}"
+            docker push "${image}:latest"
+          done

@@ -282,34 +282,6 @@ data "aws_iam_policy_document" "infra_lifecycle_permissions" {
     ]
   }
 
-  # rebuild-cluster.yml builds and pushes catalogue-service/cart-service/
-  # chatbot-service images before deploying them (see its "Build and
-  # push images" step) — GetAuthorizationToken doesn't support
-  # resource-level scoping (it's how you authenticate to ECR at all,
-  # before any specific repository is in play), but the actual push
-  # actions are scoped to exactly the three repos persistent/ creates.
-  statement {
-    sid       = "ECRAuth"
-    effect    = "Allow"
-    actions   = ["ecr:GetAuthorizationToken"]
-    resources = ["*"]
-  }
-
-  statement {
-    sid    = "ECRPush"
-    effect = "Allow"
-    actions = [
-      "ecr:BatchCheckLayerAvailability",
-      "ecr:GetDownloadUrlForLayer",
-      "ecr:PutImage",
-      "ecr:InitiateLayerUpload",
-      "ecr:UploadLayerPart",
-      "ecr:CompleteLayerUpload",
-      "ecr:BatchGetImage",
-    ]
-    resources = [for repo in aws_ecr_repository.service : repo.arn]
-  }
-
   # The S3/DynamoDB state backend itself — same access any Terraform
   # operator needs against this bucket/table, scoped to the one state
   # key ephemeral/ uses.
@@ -339,4 +311,76 @@ resource "aws_iam_role_policy" "infra_lifecycle_permissions" {
   name   = "infra-lifecycle"
   role   = aws_iam_role.github_actions_infra_lifecycle.id
   policy = data.aws_iam_policy_document.infra_lifecycle_permissions.json
+}
+
+# --- Image build: a third role, for build-and-push.yml (push to
+# `main`). Deliberately not infra_lifecycle, even though both trigger
+# on the same branch ref and so present the same `sub` claim — "push
+# Docker images to these three ECR repos" and "create/destroy the
+# entire VPC and EKS cluster" are categorically different capabilities,
+# same reasoning as why pr_cleanup and infra_lifecycle are already two
+# separate roles rather than one. Narrower trust wouldn't fix that:
+# the risk being bounded here is what this role can do once assumed,
+# not just who can assume it.
+data "aws_iam_policy_document" "github_actions_image_build_trust" {
+  statement {
+    effect  = "Allow"
+    actions = ["sts:AssumeRoleWithWebIdentity"]
+
+    principals {
+      type        = "Federated"
+      identifiers = [aws_iam_openid_connect_provider.github_actions.arn]
+    }
+
+    condition {
+      test     = "StringEquals"
+      variable = "token.actions.githubusercontent.com:aud"
+      values   = ["sts.amazonaws.com"]
+    }
+
+    condition {
+      test     = "StringEquals"
+      variable = "token.actions.githubusercontent.com:sub"
+      values   = ["repo:${var.github_repository}:ref:refs/heads/${var.github_default_branch}"]
+    }
+  }
+}
+
+resource "aws_iam_role" "github_actions_image_build" {
+  name               = "${var.project_name}-github-actions-image-build"
+  assume_role_policy = data.aws_iam_policy_document.github_actions_image_build_trust.json
+}
+
+data "aws_iam_policy_document" "image_build_permissions" {
+  # GetAuthorizationToken doesn't support resource-level scoping — it's
+  # how you authenticate to ECR at all, before any specific repository
+  # is in play. The actual push actions are scoped to exactly the
+  # three repos persistent/ creates.
+  statement {
+    sid       = "ECRAuth"
+    effect    = "Allow"
+    actions   = ["ecr:GetAuthorizationToken"]
+    resources = ["*"]
+  }
+
+  statement {
+    sid    = "ECRPush"
+    effect = "Allow"
+    actions = [
+      "ecr:BatchCheckLayerAvailability",
+      "ecr:GetDownloadUrlForLayer",
+      "ecr:PutImage",
+      "ecr:InitiateLayerUpload",
+      "ecr:UploadLayerPart",
+      "ecr:CompleteLayerUpload",
+      "ecr:BatchGetImage",
+    ]
+    resources = [for repo in aws_ecr_repository.service : repo.arn]
+  }
+}
+
+resource "aws_iam_role_policy" "image_build_permissions" {
+  name   = "ecr-push"
+  role   = aws_iam_role.github_actions_image_build.id
+  policy = data.aws_iam_policy_document.image_build_permissions.json
 }

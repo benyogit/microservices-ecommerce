@@ -29,3 +29,8 @@ output "github_actions_infra_lifecycle_role_arn" {
   description = "Set this as the AWS_INFRA_LIFECYCLE_ROLE_ARN repository variable in GitHub Actions — .github/workflows/rebuild-cluster.yml reads it from there."
   value       = aws_iam_role.github_actions_infra_lifecycle.arn
 }
+
+output "github_actions_image_build_role_arn" {
+  description = "Set this as the AWS_IMAGE_BUILD_ROLE_ARN repository variable in GitHub Actions — .github/workflows/build-and-push.yml reads it from there."
+  value       = aws_iam_role.github_actions_image_build.arn
+}
