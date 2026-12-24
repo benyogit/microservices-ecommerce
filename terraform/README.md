@@ -73,37 +73,78 @@ terraform -chdir=persistent output -raw github_actions_image_build_role_arn
 
 `.github/workflows/build-and-push.yml` — runs on every push to `main`
 that touches `services/**`, independently of the cluster lifecycle
-below. It builds all three service images and pushes each to ECR
-twice: once tagged with the 12-character commit SHA, once tagged
-`:latest`. Nothing else in this repo reads the SHA tag today — it's
-there for traceability (which commit produced the image currently
-running) — but everything that deploys (the "up" sequence below,
-`rebuild-cluster.yml`, `k8s/overlays/dev/`) always pulls `:latest`.
+below. It builds all three service images, pushes each to ECR tagged
+with the 12-character commit SHA (immutable — no `:latest`), then
+rewrites `k8s/overlays/dev/kustomization.yaml`'s `images:` list with
+those exact refs and commits that change back to `main`. It never
+touches the cluster directly; see "GitOps (Argo CD)" below for what
+picks that commit up.
 
 This is a deliberate split from `rebuild-cluster.yml`: that workflow
 used to build the images itself, triggered manually right before a
 demo. Decoupling means `main` always has a fresh, deployable image
-within a few minutes of merge, and bringing the cluster up is just
-"apply infra + deploy whatever's already in ECR" rather than also
-waiting on a Docker build.
+within a few minutes of merge, and the cluster's desired state (which
+exact image is running) lives in git the whole time, not in whatever
+`rebuild-cluster.yml` happened to compute the last time someone ran
+it.
 
 Uses its own IAM role (`AWS_IMAGE_BUILD_ROLE_ARN`), scoped to ECR
 auth/push against just the three repos `persistent/` creates — see
 `persistent/github-oidc.tf`'s comment on why this isn't folded into
 `infra_lifecycle`'s broader role even though both trust the same
-push-to-`main` claim.
+push-to-`main` claim. It has no cluster credentials at all — deploying
+is Argo CD's job, not this workflow's.
 
 **Disclosed limitation**: unverified — no Docker daemon was available
 in the sandbox this was written in, so the build/push steps haven't
-run for real.
+run for real. The `kustomization.yaml` rewrite step (plain Python
+regex over the file, deliberately not a YAML-library round-trip that
+would strip its comments) was run and checked against a local copy,
+not against a real workflow run.
+
+## GitOps (Argo CD)
+
+`k8s/overlays/dev/` is no longer deployed by a `kubectl apply -k` step
+in a workflow — it's synced by Argo CD, installed once per cluster by
+`rebuild-cluster.yml` (`helm install argocd argo/argo-cd`) and told
+what to track by `k8s/argocd/application.yaml` (an `Application`
+pointed at this repo's `main` branch, path `k8s/overlays/dev`,
+`automated: { prune: true, selfHeal: true }`). From then on, every
+commit `build-and-push.yml` makes to that path gets picked up and
+applied on its own — you don't need to re-run `rebuild-cluster.yml`
+just because a new image landed.
+
+Only the app layer (catalogue-service, cart-service, chatbot-service,
+and the Istio canary `catalogue-service-v2`) is managed this way —
+it's the one thing whose desired state (the image tag) actually
+changes on every push. The namespace, Secret, storage class, Mongo/
+Kafka/Redis, Kong, and Istio itself stay imperative `kubectl apply`/
+`helm install` steps in `rebuild-cluster.yml`, same as before; moving
+those under GitOps too would be a much bigger change than what this
+was solving for.
+
+`k8s/overlays/dev/kustomization.yaml`'s `images:` entries are checked
+into git with the real ECR registry (account ID included) baked in —
+a deliberate, narrow exception to this repo's "never hardcode the
+account ID" rule elsewhere: GitOps's whole premise is that git holds
+the complete, concrete desired state, so there's no later templating
+step to defer it to. The account ID isn't a secret (every ARN exposes
+it); the file starts with a `pending`/`pending.build-and-push.invalid`
+placeholder that's only ever meant to be overwritten by
+`build-and-push.yml`'s first run, so Argo CD's very first sync attempt
+on a fresh cluster is expected to fail until that happens once.
+
+**Disclosed limitation**: unverified like the rest of this — no live
+cluster to install Argo CD on or watch actually sync in this sandbox.
 
 ## Bringing it up and down
 
 Bringing it up is a button-press — see "Rebuild" below, which
 automates everything here except the last two lines. Tearing it down
 is still a manual command; nothing here does that automatically. The
-full sequence, assuming `build-and-push.yml` has already pushed
-`:latest` images (see above):
+full sequence, assuming `build-and-push.yml` has already pushed at
+least one set of images and committed them into
+`k8s/overlays/dev/kustomization.yaml` (see "Build and push" above):
 
 ```sh
 cd ephemeral
@@ -125,15 +166,14 @@ helm install kong kong/ingress -n kong --create-namespace --set controller.ingre
 helm install istio-base istio/base -n istio-system --create-namespace
 helm install istiod istio/istiod -n istio-system --wait
 
-# deploy the app — :latest, as pushed by build-and-push.yml
-ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
-REGISTRY="$ACCOUNT_ID.dkr.ecr.us-east-1.amazonaws.com"
-k8s/overlays/dev/render.sh \
-  "$REGISTRY/catalogue-service:latest" "$REGISTRY/cart-service:latest" "$REGISTRY/chatbot-service:latest" \
-  --apply
+# Argo CD — installed once, then it owns deploying/updating the app
+# from k8s/overlays/dev/ on its own (see "GitOps (Argo CD)" above)
+helm repo add argo https://argoproj.github.io/argo-helm
+helm install argocd argo/argo-cd -n argocd --create-namespace --wait
+kubectl apply -f ../../k8s/argocd/application.yaml
+
 kubectl apply -f ../../k8s/kong/ -f ../../k8s/90-ingress.yaml -f ../../k8s/96-namespace-cleanup-rbac.yaml
 kubectl apply -f ../../k8s/istio/peer-authentication.yaml -f ../../k8s/istio/catalogue-traffic-policy.yaml
-sed "s#__IMAGE_CATALOGUE_V2__#$REGISTRY/catalogue-service:latest#g" ../../k8s/eks/catalogue-service-v2.yaml | kubectl apply -f -
 
 # down — delete Kong's namespace FIRST. Its load balancer is an AWS
 # resource that Kubernetes provisioned, not something Terraform created
@@ -160,13 +200,15 @@ the "down" half yourself when you're done with it.
 by hand from the Actions tab right before you actually need the
 cluster (a demo, an interview). Runs the full "up" sequence above:
 `terraform apply`, install storage/Mongo/Kafka/Redis, install Kong and
-Istio, deploy the app from whatever `build-and-push.yml` most recently
-tagged `:latest`, and apply the gateway/mesh config — then prints
+Istio, install Argo CD and point it at `k8s/overlays/dev/` (which
+deploys the app from whatever `build-and-push.yml` most recently
+committed there), and apply the gateway/mesh config — then prints
 every `LoadBalancer` Service in the `kong` namespace so you can find
 the public address (the exact Service name depends on the installed
 chart version — disclosed as unverified below, so this lists rather
-than guesses one name). It does **not** build or push images itself —
-see "Build and push" above.
+than guesses one name). It does **not** build or push images, or
+deploy the app's manifests directly, itself — see "Build and push" and
+"GitOps (Argo CD)" above.
 
 Needs one GitHub Actions repository **secret** (not a variable — this
 one's sensitive) set beforehand: `ANTHROPIC_API_KEY`, a real Anthropic
@@ -177,6 +219,13 @@ setup's equivalent manual step.
 Deliberately manual: nothing here guesses when the cluster is worth
 paying for, in either direction — you decide when to bring it up, and
 you decide when to tear it down.
+
+All these `kubectl`/`helm` steps need real cluster-level access, not
+just the `namespace-cleanup` RBAC group pr-cleanup.yml relies on — see
+`ephemeral/main.tf`'s `access_entries` comment for the
+`AmazonEKSClusterAdminPolicy` grant that gives `infra_lifecycle` that,
+explicitly, rather than relying on the EKS module's implicit
+cluster-creator-admin behavior.
 
 **Disclosed limitation**: this hasn't been exercised against a real
 `terraform apply` run, or a real EKS cluster at all — no Terraform CLI

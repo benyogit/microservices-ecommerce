@@ -2,9 +2,13 @@ name: Build and push images
 
 # Runs on every push to main that touches a service, independently of
 # rebuild-cluster.yml (manual only — see its own comment). This
-# workflow owns building; that one only ever deploys whatever image
-# this one most recently tagged :latest. See terraform/README.md's
-# "Build and push" section.
+# workflow builds the images, pushes them to ECR tagged with the
+# commit SHA, then writes those exact image refs into
+# k8s/overlays/dev/kustomization.yaml's `images:` list and commits
+# that back to main — Argo CD (see k8s/argocd/application.yaml) is
+# watching that path and picks the change up on its own. This workflow
+# never touches the cluster directly; the only thing it writes to is
+# ECR and this repo.
 on:
   push:
     branches: [main]
@@ -14,7 +18,7 @@ on:
 
 permissions:
   id-token: write
-  contents: read
+  contents: write
 
 env:
   AWS_REGION: us-east-1
@@ -31,11 +35,14 @@ jobs:
           # Scoped to just ECR auth + push to the three repos
           # persistent/ creates — see terraform/persistent/github-oidc.tf's
           # comment on why this is a role apart from infra_lifecycle's,
-          # even though both trust the same push-to-main sub claim.
+          # even though both trust the same push-to-main sub claim. It
+          # has no cluster access at all, by design — see the comment
+          # at the top of this file for why that's no longer needed.
           role-to-assume: ${{ vars.AWS_IMAGE_BUILD_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
 
       - name: Build and push
+        id: build
         working-directory: services
         run: |
           set -euo pipefail
@@ -47,8 +54,66 @@ jobs:
             docker login --username AWS --password-stdin "$registry"
 
           for svc in catalogue-service cart-service chatbot-service; do
-            image="${registry}/${svc}"
-            docker build --target production -f "${svc}/Dockerfile" -t "${image}:${sha}" -t "${image}:latest" .
-            docker push "${image}:${sha}"
-            docker push "${image}:latest"
+            image="${registry}/${svc}:${sha}"
+            docker build --target production -f "${svc}/Dockerfile" -t "$image" .
+            docker push "$image"
           done
+
+          echo "registry=${registry}" >> "$GITHUB_OUTPUT"
+          echo "sha=${sha}" >> "$GITHUB_OUTPUT"
+
+      - name: Update the dev overlay and push
+        env:
+          REGISTRY: ${{ steps.build.outputs.registry }}
+          SHA: ${{ steps.build.outputs.sha }}
+        run: |
+          set -euo pipefail
+          overlay=k8s/overlays/dev/kustomization.yaml
+
+          # A plain regex rewrite of just the newName/newTag lines,
+          # not a YAML-library round-trip — this file is meant to stay
+          # readable, and a parse-then-dump would strip every comment
+          # in it. Fails loudly (assert) if the three blocks it expects
+          # aren't found, rather than silently committing a no-op.
+          OVERLAY_PATH="$overlay" python3 - <<'PYEOF'
+          import os
+          import re
+
+          path = os.environ["OVERLAY_PATH"]
+          registry = os.environ["REGISTRY"]
+          sha = os.environ["SHA"]
+          services = ["catalogue-service", "cart-service", "chatbot-service"]
+
+          with open(path) as f:
+              text = f.read()
+
+          for svc in services:
+              pattern = re.compile(
+                  r"(- name: " + re.escape(svc) + r"\n"
+                  r"    newName: ).*(\n"
+                  r"    newTag: ).*"
+              )
+              text, n = pattern.subn(
+                  r"\g<1>" + registry + "/" + svc + r"\g<2>" + sha, text
+              )
+              assert n == 1, f"expected exactly one match for {svc}, got {n}"
+
+          with open(path, "w") as f:
+              f.write(text)
+          PYEOF
+
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add "$overlay"
+
+          if git diff --cached --quiet; then
+            echo "No image changes to commit."
+            exit 0
+          fi
+
+          git commit -m "Deploy ${GITHUB_SHA::12}"
+          # One retry in case another push landed on main in between
+          # checkout and now; this is a solo/portfolio repo so that's
+          # unlikely, not something this needs to handle more robustly
+          # than that.
+          git push || (git pull --rebase origin main && git push)

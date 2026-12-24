@@ -1,0 +1,38 @@
+# Bootstraps Argo CD to manage the app services (catalogue-service,
+# cart-service, chatbot-service, and the Istio canary v2 Deployment)
+# from k8s/overlays/dev/ going forward — replaces the old
+# render.sh-and-kubectl-apply "Deploy the app" step in
+# rebuild-cluster.yml. Everything else on the cluster (namespace,
+# datastores, storage class, Kong, Istio itself) stays an imperative
+# install, same as before; only the app layer, whose image tag
+# changes on every push to main, is what actually benefits from a
+# reconciling controller instead of a one-shot kubectl apply.
+#
+# repoURL is plain HTTPS with no credentials because this repo is
+# public — Argo CD needs nothing else to read it. A private repo
+# would need a Secret labeled `argocd.argoproj.io/secret-type:
+# repository` (an HTTPS token or SSH deploy key) added to the argocd
+# namespace first; nothing here does that.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: catalogue-app
+  namespace: argocd
+spec:
+  project: default
+
+  source:
+    repoURL: https://github.com/benyogit/microservices-ecommerce.git
+    targetRevision: main
+    path: k8s/overlays/dev
+
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: catalogue
+
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true

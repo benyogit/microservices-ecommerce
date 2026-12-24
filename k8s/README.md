@@ -274,3 +274,8 @@ own default one and EKS doesn't) or needs a different version of
 instead of this folder's hardcoded `:local`). `k8s/kong/`'s demo JWT
 secret is still exactly that — a demo stand-in — on EKS too; nothing
 about porting it over made it a real identity provider.
+
+One more EKS-only difference: on `kind` the app is just `kubectl
+apply -f k8s/` (step 6 above). On EKS it's deployed and kept up to
+date by Argo CD instead — see `../terraform/README.md`'s "GitOps
+(Argo CD)" section for why and how.

@@ -5,19 +5,48 @@ kind: Kustomization
 # there's exactly one dev deployment, not one per PR.
 namespace: catalogue
 
-# Referencing the three base files directly rather than `../../base`
-# (a Kustomization of its own) deliberately: ../../base only bundles
+# Referencing the base files directly rather than `../../base` (a
+# Kustomization of its own) deliberately: ../../base only bundles
 # catalogue-service.yaml + cart-service.yaml (what overlays/feature/
 # needs), and adding chatbot-service.yaml to it would make every PR
 # feature environment also get an unpatched, un-credentialed
-# chatbot-service pod that can only fail to start. Listing all three
-# files here instead needs no change to base/kustomization.yaml at all.
+# chatbot-service pod that can only fail to start. Listing the files
+# here instead needs no change to base/kustomization.yaml at all.
+#
+# catalogue-service-v2 (the Istio canary target) lives here too, not
+# just in k8s/istio/ or k8s/eks/ — it's the same `catalogue-service`
+# image, so it needs the same image-tag updates every push, and
+# folding it into this Kustomization means the `images:` transformer
+# below retags it automatically along with the v1 Deployment, with no
+# separate substitution step.
 resources:
   - ../../base/catalogue-service.yaml
   - ../../base/cart-service.yaml
   - ../../base/chatbot-service.yaml
+  - ../../eks/catalogue-service-v2.yaml
 
-patches:
-  - path: patch-catalogue-service.yaml
-  - path: patch-cart-service.yaml
-  - path: patch-chatbot-service.yaml
+# This is what Argo CD actually syncs from (see ../../argocd/application.yaml)
+# — build-and-push.yml rewrites these three entries and commits the
+# result on every push to main that builds a new image, which is what
+# makes this a real GitOps loop: git holds the full desired state,
+# nothing patches the live cluster or an Argo CD object out of band.
+# The account ID in `newName` isn't a secret (it's visible in every
+# ARN anyway) — this is the one place in this repo where an
+# account-specific value is deliberately checked in rather than
+# computed at apply time, because GitOps requires the committed
+# manifest to already be the complete, concrete desired state.
+#
+# These starting values are placeholders; they're invalid until
+# build-and-push.yml's first run overwrites them with a real registry
+# and tag, so Argo CD's first sync is expected to fail until that
+# happens once.
+images:
+  - name: catalogue-service
+    newName: pending.build-and-push.invalid/catalogue-service
+    newTag: pending
+  - name: cart-service
+    newName: pending.build-and-push.invalid/cart-service
+    newTag: pending
+  - name: chatbot-service
+    newName: pending.build-and-push.invalid/chatbot-service
+    newTag: pending

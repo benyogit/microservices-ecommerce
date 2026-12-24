@@ -105,22 +105,31 @@ jobs:
           helm install istio-base istio/base -n istio-system --create-namespace
           helm install istiod istio/istiod -n istio-system --wait
 
-      - name: Deploy the app
+      - name: Install Argo CD and deploy the app
         run: |
           set -euo pipefail
-          # Images are built and pushed separately, by
-          # build-and-push.yml on every push to main — this workflow
-          # only ever deploys whatever that workflow most recently
-          # tagged :latest. See terraform/README.md's "Build and
-          # push" section.
-          account_id=$(aws sts get-caller-identity --query Account --output text)
-          registry="${account_id}.dkr.ecr.${AWS_REGION}.amazonaws.com"
+          helm repo add argo https://argoproj.github.io/argo-helm
+          helm repo update
+          helm install argocd argo/argo-cd -n argocd --create-namespace --wait
 
-          k8s/overlays/dev/render.sh \
-            "${registry}/catalogue-service:latest" \
-            "${registry}/cart-service:latest" \
-            "${registry}/chatbot-service:latest" \
-            --apply
+          # The app itself (catalogue-service/cart-service/
+          # chatbot-service/catalogue-service-v2) is whatever
+          # k8s/overlays/dev/kustomization.yaml's `images:` list
+          # currently points at — build-and-push.yml keeps that
+          # current on every push to main, so this workflow no longer
+          # computes or passes an image ref itself. See
+          # terraform/README.md's "GitOps (Argo CD)" section.
+          kubectl apply -f k8s/argocd/application.yaml
+
+          # Best-effort: on a fresh cluster this is also the very
+          # first sync, which includes pulling three images for the
+          # first time — give it a couple of minutes, but don't fail
+          # the whole workflow if it's not done yet. Check the Argo CD
+          # UI/CLI for the actual status either way.
+          kubectl wait --namespace argocd \
+            --for=jsonpath='{.status.sync.status}'=Synced \
+            --timeout=180s \
+            application/catalogue-app || true
 
       - name: Apply the gateway and mesh policy
         run: |
@@ -130,16 +139,6 @@ jobs:
           kubectl apply -f k8s/96-namespace-cleanup-rbac.yaml
           kubectl apply -f k8s/istio/peer-authentication.yaml
           kubectl apply -f k8s/istio/catalogue-traffic-policy.yaml
-
-          # catalogue-service-v2 (the Istio canary target) needs a real
-          # image too — same placeholder-substitution approach as
-          # k8s/overlays/dev/render.sh, just for this one file rather
-          # than a full Kustomize overlay, since it's the only EKS-
-          # specific resource with no Kustomize base of its own.
-          account_id=$(aws sts get-caller-identity --query Account --output text)
-          registry="${account_id}.dkr.ecr.${AWS_REGION}.amazonaws.com"
-          sed "s#__IMAGE_CATALOGUE_V2__#${registry}/catalogue-service:latest#g" \
-            k8s/eks/catalogue-service-v2.yaml | kubectl apply -f -
 
       - name: Print Kong's public address
         run: |

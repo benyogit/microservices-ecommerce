@@ -123,18 +123,23 @@ module "eks" {
     }
   }
 
-  # Maps both CI roles to the same Kubernetes RBAC group — no
-  # AWS-managed policy attached, since the actual permission (delete
+  # Both CI roles get the namespace-cleanup Kubernetes RBAC group — no
+  # AWS-managed policy attached, since that specific permission (delete
   # Namespace objects, nothing else) is granted by a ClusterRoleBinding
   # to this group name. See ../../k8s/96-namespace-cleanup-rbac.yaml.
-  # github_actions_infra_lifecycle's entry has no current consumer —
-  # rebuild-cluster.yml never deletes anything — but is kept for the
-  # same reason its IAM role keeps destroy permissions (see
-  # persistent/github-oidc.tf): a manual destroy-via-Actions workflow
-  # would need to delete the `kong` namespace itself first (to
-  # deprovision its load balancer properly) before touching any
-  # AWS-level resource, same as the removed idle-destroy.yml did when
-  # this fronted by ingress-nginx instead of Kong.
+  # github_actions_pr_cleanup needs nothing more than that.
+  #
+  # github_actions_infra_lifecycle needs real cluster access on top of
+  # it — rebuild-cluster.yml creates namespaces/Secrets and
+  # `helm install`s Kong/Istio/Argo CD, none of which the
+  # namespace-cleanup group covers. The module defaults
+  # `enable_cluster_creator_admin_permissions` to false (v21), so the
+  # principal that runs `terraform apply` gets no implicit admin
+  # access either — deliberately not relied on anyway, to keep every
+  # grant an explicit, auditable line here rather than an implicit
+  # side effect of who happened to apply Terraform. `policy_associations`
+  # attaches AWS's own `AmazonEKSClusterAdminPolicy` EKS access policy,
+  # cluster-scoped, to get it the rest of the way.
   access_entries = {
     github_actions_pr_cleanup = {
       principal_arn     = data.aws_iam_role.github_actions_pr_cleanup.arn
@@ -145,6 +150,15 @@ module "eks" {
       principal_arn     = data.aws_iam_role.github_actions_infra_lifecycle.arn
       kubernetes_groups = ["namespace-cleanup"]
       type              = "STANDARD"
+
+      policy_associations = {
+        cluster_admin = {
+          policy_arn = "arn:aws:eks::aws:cluster-access-policy/AmazonEKSClusterAdminPolicy"
+          access_scope = {
+            type = "cluster"
+          }
+        }
+      }
     }
   }
 
