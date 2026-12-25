@@ -29,7 +29,20 @@ anything inside the cluster can use it.
 ## Bootstrap (one-time)
 
 `persistent/` has nowhere to put its own state — it's the thing that
-creates where state lives — so it's applied once with local state:
+creates where state lives — so it's applied once with local state, by
+hand, with your own AWS credentials (not any CI role — this is what
+creates those).
+
+`./scripts/bootstrap-persistent.sh` automates the whole sequence below:
+`terraform init`/`apply` against `persistent/`, then `gh variable set`
+for all three GitHub Actions repository variables the workflows need,
+read straight from `persistent/`'s outputs. Needs `terraform`, the AWS
+CLI (configured), and `gh` (authenticated, with permission to set
+Actions variables on this repo). Pass `--yes` to skip Terraform's
+interactive approval prompt.
+
+The same thing by hand, if you'd rather not run a script against real
+AWS sight-unseen:
 
 ```sh
 cd persistent
@@ -55,7 +68,7 @@ cd ../
 This only needs to run again if `persistent/` is ever destroyed and
 recreated (which should essentially never happen).
 
-Finally, set the GitHub Actions repository variables the two workflows
+Finally, set the GitHub Actions repository variables the workflows
 need (Settings > Secrets and variables > Actions > Variables):
 
 ```sh
@@ -68,6 +81,14 @@ terraform -chdir=persistent output -raw github_actions_infra_lifecycle_role_arn
 terraform -chdir=persistent output -raw github_actions_image_build_role_arn
 # -> set this as AWS_IMAGE_BUILD_ROLE_ARN
 ```
+
+**Disclosed limitation**: `persistent/` was written across several
+sessions in a sandbox with no Terraform CLI, so none of it had actually
+been applied to real AWS until this step runs — `build-and-push.yml`'s
+first real run failed exactly this way (`AWS_IMAGE_BUILD_ROLE_ARN`
+unset, so `configure-aws-credentials` had no role to assume). Running
+this bootstrap (or the manual sequence above) against real AWS is what
+resolves that, not a code change.
 
 ## Build and push
 
