@@ -77,6 +77,10 @@ module "ebs_csi_irsa" {
   version = "~> 6.0"
 
   name = "${local.cluster_name}-ebs-csi"
+  # Without this, the created policy defaults to a bare "EBS_CSI-<random>"
+  # name — not prefixed with the role name at all — which falls outside
+  # the IAMForClusterAndNodeRoles policy's ${var.project_name}-* scope.
+  policy_name = "${local.cluster_name}-ebs-csi"
 
   attach_ebs_csi_policy = true
 
@@ -124,6 +128,11 @@ module "eks" {
       min_size       = var.node_min_size
       max_size       = var.node_max_size
       desired_size   = var.node_desired_size
+      # Without this, the module names the role "default-eks-node-group-
+      # <random>" — not prefixed with the project name at all — which
+      # falls outside the IAMForClusterAndNodeRoles policy's
+      # ${var.project_name}-* scope.
+      iam_role_name = "${local.cluster_name}-node-group"
     }
   }
 

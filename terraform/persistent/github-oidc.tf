@@ -181,6 +181,16 @@ data "aws_iam_policy_document" "infra_lifecycle_permissions" {
       "ec2:ModifyVpcAttribute",
       "ec2:ModifySubnetAttribute",
       "ec2:CreateTags",
+      # The VPC module manages the VPC's default network ACL's entries
+      # (replacing AWS's default allow-all rules) — this isn't a
+      # distinct NACL *resource* this role creates (no
+      # ec2:CreateNetworkAcl above), just entries on the one AWS
+      # creates automatically with the VPC, so it's grouped with the
+      # rest of this unconditioned provisioning statement rather than
+      # the tag-conditioned teardown one below.
+      "ec2:CreateNetworkAclEntry",
+      "ec2:DeleteNetworkAclEntry",
+      "ec2:ReplaceNetworkAclEntry",
     ]
     resources = ["*"]
   }
@@ -256,9 +266,13 @@ data "aws_iam_policy_document" "infra_lifecycle_permissions" {
     resources = ["arn:aws:ssm:${var.aws_region}::parameter/aws/service/eks/optimized-ami/*"]
   }
 
-  # IAM roles the EKS module creates for the cluster and node group —
-  # scoped by name prefix rather than left open to every role in the
-  # account. iam:PassRole is what lets EKS/the node group actually use
+  # IAM roles/policies the EKS module creates for the cluster, node
+  # group, and the EBS CSI driver's IRSA role — scoped by name prefix
+  # rather than left open to every role/policy in the account.
+  # ephemeral/main.tf pins iam_role_name and policy_name on every one
+  # of these so they fall under ${var.project_name}-*; the module
+  # defaults (e.g. "default-eks-node-group-<random>", "EBS_CSI-<random>")
+  # don't. iam:PassRole is what lets EKS/the node group actually use
   # these roles; it's the single IAM permission worth being most
   # careful with, which is why it's restricted here rather than granted
   # account-wide.
@@ -286,11 +300,59 @@ data "aws_iam_policy_document" "infra_lifecycle_permissions" {
       "iam:GetInstanceProfile",
       "iam:GetOpenIDConnectProvider",
       "iam:PassRole",
+      "iam:CreatePolicy",
+      "iam:DeletePolicy",
+      "iam:GetPolicy",
+      "iam:GetPolicyVersion",
+      "iam:ListPolicyVersions",
+      "iam:CreatePolicyVersion",
+      "iam:DeletePolicyVersion",
+      "iam:TagPolicy",
+      "iam:UntagPolicy",
     ]
     resources = [
       "arn:aws:iam::${data.aws_caller_identity.current.account_id}:role/${var.project_name}-*",
       "arn:aws:iam::${data.aws_caller_identity.current.account_id}:instance-profile/${var.project_name}-*",
+      "arn:aws:iam::${data.aws_caller_identity.current.account_id}:policy/${var.project_name}-*",
       "arn:aws:iam::${data.aws_caller_identity.current.account_id}:oidc-provider/*",
+    ]
+  }
+
+  # The EKS module creates its own KMS key for cluster secrets
+  # encryption (no key ID exists yet to scope Create/Tag calls to, same
+  # reasoning as EC2Create above) and a CloudWatch Logs log group for
+  # the control plane.
+  statement {
+    sid    = "ClusterEncryptionKey"
+    effect = "Allow"
+    actions = [
+      "kms:CreateKey",
+      "kms:DescribeKey",
+      "kms:GetKeyPolicy",
+      "kms:PutKeyPolicy",
+      "kms:TagResource",
+      "kms:UntagResource",
+      "kms:CreateAlias",
+      "kms:DeleteAlias",
+      "kms:EnableKeyRotation",
+      "kms:ScheduleKeyDeletion",
+      "kms:ListResourceTags",
+    ]
+    resources = ["*"]
+  }
+
+  statement {
+    sid    = "ClusterControlPlaneLogs"
+    effect = "Allow"
+    actions = [
+      "logs:CreateLogGroup",
+      "logs:DeleteLogGroup",
+      "logs:PutRetentionPolicy",
+      "logs:TagResource",
+      "logs:DescribeLogGroups",
+    ]
+    resources = [
+      "arn:aws:logs:${var.aws_region}:${data.aws_caller_identity.current.account_id}:log-group:/aws/eks/${var.project_name}-${var.environment}/cluster:*",
     ]
   }
 
