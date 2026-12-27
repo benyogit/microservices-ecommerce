@@ -353,8 +353,15 @@ data "aws_iam_policy_document" "infra_lifecycle_permissions" {
       "logs:DeleteLogGroup",
       "logs:PutRetentionPolicy",
       "logs:TagResource",
+      "logs:ListTagsForResource",
     ]
+    # Both forms are listed because different CloudWatch Logs actions
+    # address the log group ARN differently: ListTagsForResource (and
+    # evidently others) use the bare log-group ARN with no trailing
+    # suffix, while the ":*" form is the conventional one for actions
+    # scoped to the group's log streams too.
     resources = [
+      "arn:aws:logs:${var.aws_region}:${data.aws_caller_identity.current.account_id}:log-group:/aws/eks/${var.project_name}-${var.environment}/cluster",
       "arn:aws:logs:${var.aws_region}:${data.aws_caller_identity.current.account_id}:log-group:/aws/eks/${var.project_name}-${var.environment}/cluster:*",
     ]
   }
