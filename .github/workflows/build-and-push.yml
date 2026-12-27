@@ -15,6 +15,7 @@ on:
     paths:
       - "services/**"
       - ".github/workflows/build-and-push.yml"
+  workflow_dispatch: {}
 
 permissions:
   id-token: write
