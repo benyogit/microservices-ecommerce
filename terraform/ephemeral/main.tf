@@ -69,12 +69,14 @@ module "vpc" {
 # in turn needs its own IRSA role (it calls the EC2 volume APIs on the
 # cluster's behalf). Using the official submodule rather than
 # hand-writing this trust policy — it's exactly the kind of
-# well-documented, standard IRSA setup it exists for.
+# well-documented, standard IRSA setup it exists for. This submodule
+# lives in the iam/aws module, not eks/aws — it moved out from under
+# eks/aws (and dropped the -eks suffix) as of that module's v21.
 module "ebs_csi_irsa" {
-  source  = "terraform-aws-modules/eks/aws//modules/iam-role-for-service-accounts-eks"
-  version = "~> 21.0"
+  source  = "terraform-aws-modules/iam/aws//modules/iam-role-for-service-accounts"
+  version = "~> 6.0"
 
-  role_name = "${local.cluster_name}-ebs-csi"
+  name = "${local.cluster_name}-ebs-csi"
 
   attach_ebs_csi_policy = true
 
@@ -92,30 +94,32 @@ module "eks" {
   source  = "terraform-aws-modules/eks/aws"
   version = "~> 21.0"
 
-  cluster_name    = local.cluster_name
-  cluster_version = var.kubernetes_version
+  # v21 dropped the cluster_ prefix from most root variables (cluster_name
+  # -> name, cluster_version -> kubernetes_version, etc.) to match the
+  # underlying API more closely — these aren't the old v19/v20 names.
+  name               = local.cluster_name
+  kubernetes_version = var.kubernetes_version
 
   vpc_id     = module.vpc.vpc_id
   subnet_ids = module.vpc.private_subnets
 
   # Open by default because this is a personal demo cluster torn down
   # every night, not something left running — tighten
-  # cluster_endpoint_public_access_cidrs before using this for anything
+  # endpoint_public_access_cidrs before using this for anything
   # longer-lived than that.
-  cluster_endpoint_public_access = true
+  endpoint_public_access = true
 
-  cluster_addons = {
+  addons = {
     coredns    = { most_recent = true }
     kube-proxy = { most_recent = true }
     vpc-cni    = { most_recent = true }
   }
 
-  eks_managed_node_group_defaults = {
-    ami_type = "AL2023_x86_64_STANDARD"
-  }
-
+  # v21 removed eks_managed_node_group_defaults — ami_type moves into
+  # each entry of eks_managed_node_groups instead.
   eks_managed_node_groups = {
     default = {
+      ami_type       = "AL2023_x86_64_STANDARD"
       instance_types = [var.node_instance_type]
       min_size       = var.node_min_size
       max_size       = var.node_max_size
@@ -166,9 +170,9 @@ module "eks" {
 }
 
 # Deliberately a standalone resource, not an entry in module.eks's
-# own `cluster_addons` map above: this addon's service_account_role_arn
-# needs module.ebs_csi_irsa.iam_role_arn, which itself needs
-# module.eks.oidc_provider_arn — folding it into cluster_addons would
+# own `addons` map above: this addon's service_account_role_arn
+# needs module.ebs_csi_irsa.arn, which itself needs
+# module.eks.oidc_provider_arn — folding it into addons would
 # make module.eks depend on its own output through ebs_csi_irsa, a
 # cycle Terraform can't resolve. As a resource outside the module, it
 # can depend on both module.eks and module.ebs_csi_irsa without either
@@ -176,7 +180,7 @@ module "eks" {
 resource "aws_eks_addon" "ebs_csi" {
   cluster_name                = module.eks.cluster_name
   addon_name                  = "aws-ebs-csi-driver"
-  service_account_role_arn    = module.ebs_csi_irsa.iam_role_arn
+  service_account_role_arn    = module.ebs_csi_irsa.arn
   resolve_conflicts_on_create = "OVERWRITE"
   resolve_conflicts_on_update = "OVERWRITE"
 
