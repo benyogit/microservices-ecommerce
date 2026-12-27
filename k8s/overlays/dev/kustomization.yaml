@@ -42,11 +42,11 @@ resources:
 # happens once.
 images:
   - name: catalogue-service
-    newName: pending.build-and-push.invalid/catalogue-service
-    newTag: pending
+    newName: 905418326894.dkr.ecr.us-east-1.amazonaws.com/catalogue-service
+    newTag: 01783e8936af
   - name: cart-service
-    newName: pending.build-and-push.invalid/cart-service
-    newTag: pending
+    newName: 905418326894.dkr.ecr.us-east-1.amazonaws.com/cart-service
+    newTag: 01783e8936af
   - name: chatbot-service
-    newName: pending.build-and-push.invalid/chatbot-service
-    newTag: pending
+    newName: 905418326894.dkr.ecr.us-east-1.amazonaws.com/chatbot-service
+    newTag: 01783e8936af
