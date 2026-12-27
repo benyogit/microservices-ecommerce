@@ -309,7 +309,7 @@ its own working default `StorageClass` already and no EBS CSI driver
 to satisfy this one.
 
 Declared as a standalone `aws_eks_addon` resource rather than an entry
-in `module.eks`'s own `cluster_addons` map (like coredns/kube-proxy/
+in `module.eks`'s own `addons` map (like coredns/kube-proxy/
 vpc-cni) — seeded correctly, that would be a dependency cycle: the
 addon needs `module.ebs_csi_irsa`'s role ARN, and that module needs
 `module.eks`'s own OIDC provider ARN. Terraform can't resolve
