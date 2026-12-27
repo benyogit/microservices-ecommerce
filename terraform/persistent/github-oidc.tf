@@ -244,6 +244,18 @@ data "aws_iam_policy_document" "infra_lifecycle_permissions" {
     ]
   }
 
+  # The eks-managed-node-group submodule resolves the current AMI
+  # release version from this AWS-published parameter (no
+  # ami_release_version is pinned in ephemeral/main.tf) — it's a public
+  # parameter owned by the `aws` service, not this account, hence the
+  # account-less ARN form (double colon).
+  statement {
+    sid       = "EKSOptimizedAMILookup"
+    effect    = "Allow"
+    actions   = ["ssm:GetParameter"]
+    resources = ["arn:aws:ssm:${var.aws_region}::parameter/aws/service/eks/optimized-ami/*"]
+  }
+
   # IAM roles the EKS module creates for the cluster and node group —
   # scoped by name prefix rather than left open to every role in the
   # account. iam:PassRole is what lets EKS/the node group actually use
