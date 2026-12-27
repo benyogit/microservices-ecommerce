@@ -266,6 +266,24 @@ data "aws_iam_policy_document" "infra_lifecycle_permissions" {
     resources = ["arn:aws:ssm:${var.aws_region}::parameter/aws/service/eks/optimized-ami/*"]
   }
 
+  # EKS auto-creates its own account-wide service-linked role the
+  # first time a cluster is ever created in this account — a one-time
+  # thing, but the caller still needs permission to trigger it.
+  # Resource = "*" is how AWS documents this permission; the
+  # AWSServiceName condition is what actually restricts it to EKS
+  # rather than any AWS service's service-linked role.
+  statement {
+    sid     = "EKSServiceLinkedRole"
+    effect  = "Allow"
+    actions = ["iam:CreateServiceLinkedRole"]
+    resources = ["*"]
+    condition {
+      test     = "StringEquals"
+      variable = "iam:AWSServiceName"
+      values   = ["eks.amazonaws.com"]
+    }
+  }
+
   # IAM roles/policies the EKS module creates for the cluster, node
   # group, and the EBS CSI driver's IRSA role — scoped by name prefix
   # rather than left open to every role/policy in the account.
