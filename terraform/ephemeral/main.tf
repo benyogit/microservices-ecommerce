@@ -131,8 +131,11 @@ module "eks" {
       # Without this, the module names the role "default-eks-node-group-
       # <random>" — not prefixed with the project name at all — which
       # falls outside the IAMForClusterAndNodeRoles policy's
-      # ${var.project_name}-* scope.
-      iam_role_name = "${local.cluster_name}-node-group"
+      # ${var.project_name}-* scope. use_name_prefix is off because the
+      # name as a *prefix* plus the module's appended random suffix
+      # exceeds IAM's 38-char name_prefix limit for this cluster name.
+      iam_role_name            = "${local.cluster_name}-node-group"
+      iam_role_use_name_prefix = false
     }
   }
 
