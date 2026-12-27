@@ -337,6 +337,10 @@ data "aws_iam_policy_document" "infra_lifecycle_permissions" {
       "kms:EnableKeyRotation",
       "kms:ScheduleKeyDeletion",
       "kms:ListResourceTags",
+      # ListAliases doesn't support resource-level scoping at all — AWS
+      # only lets it be granted account-wide, same as the Describe*
+      # actions in EC2AndEKSLifecycleReadOnly above.
+      "kms:ListAliases",
     ]
     resources = ["*"]
   }
@@ -349,11 +353,20 @@ data "aws_iam_policy_document" "infra_lifecycle_permissions" {
       "logs:DeleteLogGroup",
       "logs:PutRetentionPolicy",
       "logs:TagResource",
-      "logs:DescribeLogGroups",
     ]
     resources = [
       "arn:aws:logs:${var.aws_region}:${data.aws_caller_identity.current.account_id}:log-group:/aws/eks/${var.project_name}-${var.environment}/cluster:*",
     ]
+  }
+
+  # DescribeLogGroups, like kms:ListAliases above, doesn't support
+  # resource-level scoping — it's a list operation over every log
+  # group in the account/region, not one specific group.
+  statement {
+    sid       = "ClusterControlPlaneLogsDescribe"
+    effect    = "Allow"
+    actions   = ["logs:DescribeLogGroups"]
+    resources = ["*"]
   }
 
   # The S3/DynamoDB state backend itself — same access any Terraform
