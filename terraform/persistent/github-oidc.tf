@@ -326,22 +326,40 @@ data "aws_iam_policy_document" "infra_lifecycle_permissions" {
     ]
   }
 
-  # EKS auto-creates its own account-wide service-linked role the
-  # first time a cluster is ever created in this account — a one-time
-  # thing, but the caller still needs permission to trigger it.
-  # Resource = "*" is how AWS documents this permission; the
-  # AWSServiceName condition is what actually restricts it to EKS
-  # rather than any AWS service's service-linked role.
+  # EKS auto-creates two account-wide service-linked roles the first
+  # time they're needed in this account — one for the cluster itself,
+  # a second (AWSServiceRoleForAmazonEKSNodegroup) the first time a
+  # managed node group is created — one-time things, but the caller
+  # still needs permission to trigger them. Resource = "*" is how AWS
+  # documents this permission; the AWSServiceName condition is what
+  # actually restricts it to these two EKS roles rather than any AWS
+  # service's service-linked role.
   statement {
-    sid     = "EKSServiceLinkedRole"
-    effect  = "Allow"
-    actions = ["iam:CreateServiceLinkedRole"]
+    sid       = "EKSServiceLinkedRole"
+    effect    = "Allow"
+    actions   = ["iam:CreateServiceLinkedRole"]
     resources = ["*"]
     condition {
       test     = "StringEquals"
       variable = "iam:AWSServiceName"
-      values   = ["eks.amazonaws.com"]
+      values   = ["eks.amazonaws.com", "eks-nodegroup.amazonaws.com"]
     }
+  }
+
+  # Before creating a node group, EKS checks whether its
+  # service-linked role already exists via iam:GetRole on the role
+  # itself — a separate permission from CreateServiceLinkedRole above,
+  # confirmed by the real run failing with "Failed to validate if SLR:
+  # AWSServiceRoleForAmazonEKSNodegroup already exists due to missing
+  # permissions for 'iam:GetRole'".
+  statement {
+    sid       = "EKSServiceLinkedRoleLookup"
+    effect    = "Allow"
+    actions   = ["iam:GetRole"]
+    resources = [
+      "arn:aws:iam::${data.aws_caller_identity.current.account_id}:role/aws-service-role/eks.amazonaws.com/AWSServiceRoleForAmazonEKS",
+      "arn:aws:iam::${data.aws_caller_identity.current.account_id}:role/aws-service-role/eks-nodegroup.amazonaws.com/AWSServiceRoleForAmazonEKSNodegroup",
+    ]
   }
 
   # IAM roles/policies the EKS module creates for the cluster, node
