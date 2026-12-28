@@ -199,6 +199,14 @@ data "aws_iam_policy_document" "infra_lifecycle_permissions" {
       "ec2:CreateLaunchTemplateVersion",
       "ec2:ModifyLaunchTemplate",
       "ec2:DeleteLaunchTemplate",
+      # EKS managed node groups launch their worker instances under
+      # this role's own identity, not a separate EKS service-linked
+      # role — confirmed by decoding the real run's
+      # "not authorized to launch instances with this launch
+      # template" AccessDenied via sts:DecodeAuthorizationMessage,
+      # which showed the denied principal as this role, action
+      # ec2:RunInstances.
+      "ec2:RunInstances",
     ]
     resources = ["*"]
   }
@@ -226,6 +234,11 @@ data "aws_iam_policy_document" "infra_lifecycle_permissions" {
       "ec2:RevokeSecurityGroupIngress",
       "ec2:RevokeSecurityGroupEgress",
       "ec2:DeleteTags",
+      # The node group's launch template tags instances with Project
+      # at launch (same tags input as everything else this role
+      # creates), so scaling the node group down is a tag-conditioned
+      # teardown like the rest of this statement.
+      "ec2:TerminateInstances",
     ]
     resources = ["*"]
     condition {
