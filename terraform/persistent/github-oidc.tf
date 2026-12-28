@@ -191,6 +191,14 @@ data "aws_iam_policy_document" "infra_lifecycle_permissions" {
       "ec2:CreateNetworkAclEntry",
       "ec2:DeleteNetworkAclEntry",
       "ec2:ReplaceNetworkAclEntry",
+      # The eks-managed-node-group submodule creates its own EC2 launch
+      # template per node group (random-suffixed name, not something
+      # this role creates deliberately with a name of its own
+      # choosing) rather than letting EKS use a default one.
+      "ec2:CreateLaunchTemplate",
+      "ec2:CreateLaunchTemplateVersion",
+      "ec2:ModifyLaunchTemplate",
+      "ec2:DeleteLaunchTemplate",
     ]
     resources = ["*"]
   }
@@ -243,6 +251,8 @@ data "aws_iam_policy_document" "infra_lifecycle_permissions" {
       "eks:DeleteAddon",
       "eks:CreateAccessEntry",
       "eks:DeleteAccessEntry",
+      "eks:AssociateAccessPolicy",
+      "eks:DisassociateAccessPolicy",
       "eks:TagResource",
       "eks:UntagResource",
     ]
@@ -250,8 +260,22 @@ data "aws_iam_policy_document" "infra_lifecycle_permissions" {
       "arn:aws:eks:${var.aws_region}:${data.aws_caller_identity.current.account_id}:cluster/${var.project_name}-${var.environment}",
       "arn:aws:eks:${var.aws_region}:${data.aws_caller_identity.current.account_id}:nodegroup/${var.project_name}-${var.environment}/*/*",
       "arn:aws:eks:${var.aws_region}:${data.aws_caller_identity.current.account_id}:addon/${var.project_name}-${var.environment}/*/*",
-      "arn:aws:eks:${var.aws_region}:${data.aws_caller_identity.current.account_id}:access-entry/${var.project_name}-${var.environment}/*/*/*",
+      # An access entry's real ARN has four segments after the cluster
+      # name (e.g. .../role/<account>/<role-name>/<uuid>), not the
+      # three this originally assumed — AssociateAccessPolicy's
+      # AccessDenied on the real ARN caught the mismatch.
+      "arn:aws:eks:${var.aws_region}:${data.aws_caller_identity.current.account_id}:access-entry/${var.project_name}-${var.environment}/*/*/*/*",
     ]
+  }
+
+  # DescribeAddonVersions doesn't support resource-level scoping — it's
+  # describing what versions AWS publishes, not anything in this
+  # account — same reasoning as the other Describe*/List* statements.
+  statement {
+    sid       = "EKSAddonVersionLookup"
+    effect    = "Allow"
+    actions   = ["eks:DescribeAddonVersions"]
+    resources = ["*"]
   }
 
   # The eks-managed-node-group submodule resolves the current AMI
@@ -264,6 +288,29 @@ data "aws_iam_policy_document" "infra_lifecycle_permissions" {
     effect    = "Allow"
     actions   = ["ssm:GetParameter"]
     resources = ["arn:aws:ssm:${var.aws_region}::parameter/aws/service/eks/optimized-ami/*"]
+  }
+
+  # The EKS module creates its own IRSA OIDC provider per cluster —
+  # this is a different provider from aws_iam_openid_connect_provider
+  # above (that one federates GitHub Actions; this one federates the
+  # cluster's own service accounts, e.g. ebs_csi_irsa's trust policy).
+  # Its ARN is only known after the cluster exists (EKS generates the
+  # issuer's unique ID), so this is scoped by provider URL pattern
+  # instead of a fixed ARN.
+  statement {
+    sid    = "ClusterOIDCProvider"
+    effect = "Allow"
+    actions = [
+      "iam:CreateOpenIDConnectProvider",
+      "iam:DeleteOpenIDConnectProvider",
+      "iam:TagOpenIDConnectProvider",
+      "iam:UntagOpenIDConnectProvider",
+      "iam:ListOpenIDConnectProviderTags",
+      "iam:UpdateOpenIDConnectProviderThumbprint",
+    ]
+    resources = [
+      "arn:aws:iam::${data.aws_caller_identity.current.account_id}:oidc-provider/oidc.eks.${var.aws_region}.amazonaws.com/id/*",
+    ]
   }
 
   # EKS auto-creates its own account-wide service-linked role the
