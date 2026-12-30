@@ -351,15 +351,16 @@ data "aws_iam_policy_document" "infra_lifecycle_permissions" {
   # itself — a separate permission from CreateServiceLinkedRole above,
   # confirmed by the real run failing with "Failed to validate if SLR:
   # AWSServiceRoleForAmazonEKSNodegroup already exists due to missing
-  # permissions for 'iam:GetRole'".
+  # permissions for 'iam:GetRole'". The exact-ARN form of this
+  # statement still hit the same AccessDenied on a second real run
+  # (iam:SimulatePrincipalPolicy confirmed it as "allowed" by then, so
+  # this was IAM-side propagation lag rather than an ARN mismatch) —
+  # widened to Resource = "*" to stop depending on that timing.
   statement {
     sid       = "EKSServiceLinkedRoleLookup"
     effect    = "Allow"
     actions   = ["iam:GetRole"]
-    resources = [
-      "arn:aws:iam::${data.aws_caller_identity.current.account_id}:role/aws-service-role/eks.amazonaws.com/AWSServiceRoleForAmazonEKS",
-      "arn:aws:iam::${data.aws_caller_identity.current.account_id}:role/aws-service-role/eks-nodegroup.amazonaws.com/AWSServiceRoleForAmazonEKSNodegroup",
-    ]
+    resources = ["*"]
   }
 
   # IAM roles/policies the EKS module creates for the cluster, node
